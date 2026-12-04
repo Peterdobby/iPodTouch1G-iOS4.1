@@ -7,7 +7,7 @@ A reproducible binary-patching toolchain and research repository for running **i
 > **Important Safety Guarantee**:
 > - **Zero `.bbfw` baseband firmware files** are ever included or flashed (`idevicerestore -e -c -x -R` + hard preflight check).
 > - **Zero NOR flash writes/erases**: NOR remains stock iOS 3.1.3 (`7E18`), and the 4.1 kernel's `AppleEffaceableNOR` is redirected to pure RAM.
-> - **Reversible**: Force-rebooting or restoring stock `iPhone1,1_3.1.3_7E18_Restore.ipsw` cleanly returns the phone to stock iOS 3.1.3.
+> - **Reversible**: Because NOR and the baseband are untouched, force-rebooting into DFU/Recovery and restoring stock `iPhone1,1_3.1.3_7E18_Restore.ipsw` cleanly returns the phone to stock iOS 3.1.3.
 > - **Tethered**: Because stock 3.1.3 `LLB`/`iBoot` in NOR reject unsigned/4.1 kernels, every cold reboot requires a computer running `scripts/tethered_boot.sh` from Pwned DFU mode.
 
 ---
@@ -53,7 +53,7 @@ iPhone2G-iOS4.1/
 ├── scripts/
 │   ├── unpack_ipsw.py           # Decrypts kernelcaches, DeviceTrees, iBoot from stock IPSWs
 │   ├── parse_dt.py              # Binary DeviceTree decoder & structural diff tool
-│   ├── analyze_kernels.py       # Mach-O & __PRELINK_INFO kext analyzer
+│   ├── analyze_kernels.py       # (Git repo only) Mach-O & __PRELINK_INFO kext analyzer
 │   ├── vfdecrypt.py             # Pure-Python encrcdsa v2 DMG decryptor
 │   ├── hfs_audit.py             # Pure-Python UDIF blkx + HFS+/HFSX reader
 │   ├── decrypt_and_audit_fs.py  # Decrypts 3.1.3 RootFS, 4.1 RootFS, 4.1 Restore Ramdisk
@@ -84,9 +84,11 @@ No Apple copyrighted files, IPSWs, firmware images, or personal device identifie
   - From `xpwn`: `xpwntool`, `dmg`, `hfsplus` (linked only against system `libz` / `libbz2` / `libSystem`)
   - From `libimobiledevice`: `irecovery`, `idevicerestore`, `idevicesyslog`, `ideviceinfo`, `usbmuxd` + all 7 `@executable_path/lib/*.dylib` shared libraries (`libimobiledevice`, `libirecovery`, `libusbmuxd`, `libimobiledevice-glue`, `libplist`, `libtatsu`, `libideviceactivation`)
 - **Additional Tooling for Device Entry (External)**:
-  - A Windows PC or VM running **iREB** (`iREB r4/r5/r7` iPhone 2G mode) or **`redsn0w`** to place the S5L8900 iPhone 2G into genuine **Pwned DFU** mode (`ipwnder32` / modern `gaster` do not reliably pwn S5L8900 DFU).
+  - **iREB** (`iPhone 2G` mode) on Windows to place the S5L8900 iPhone 2G from **WTF Mode** into **Pwned DFU**. *(If running Windows inside a macOS VM, make sure macOS Finder does not hijack WTF Mode into normal DFU — not recommended in a VM unless you know how to prevent Finder from connecting; similarly close iTunes on Windows so it does not auto-connect.)*
 
 ### Reproducing the Build
+
+> **Release Package Note**: The GitHub Release archive (`iPhone2G-iOS4.1-h5sandbox-release.zip`) packages the build/flashing scripts, universal macOS CLI tools, and documentation with **zero Apple or modified firmware**. Unzip it (or clone this repository), drop the two official IPSWs into `ipsw/`, and run `./build_all.sh` locally.
 
 1. Install Python dependency and Xcode CLI tools:
    ```zsh
@@ -109,7 +111,7 @@ No Apple copyrighted files, IPSWs, firmware images, or personal device identifie
 ## Technical Deep Dive
 
 ### 1. Bootchain (`scripts/patch_bootchain.py`)
-Extracted from stock `3.1.3` (`iBoot-636.66.33` / `iBoot-596.24` era):
+Extracted from stock `3.1.3` (`iBoot-636.66.33` — `LLB`, `iBSS`, `iBEC`, `iBoot`):
 - **In-place IMG3 & `8900` wrapping**:
   - `iBSS` (`0x22000000`), `iBEC` (`0x18000000`), and `LLB` (`0x22000000`) are patched *in place* inside their original IMG3 `DATA` payloads (`patch_img3_in_place`), preserving original `SHSH`/`CERT`/`sigCheckArea` tags so S5L8900 WTF/iBSS signature checks accept the chained stages in Pwned DFU.
   - Also wraps patched `iBSS` and `iBEC` into plaintext `fmt=4` `8900` containers (`wrap_8900`) reusing `WTF.m68ap.RELEASE.dfu`'s `0x800` header (`iBSS.m68ap.pwned.8900.dfu`, `WTF.m68ap.4.1.dfu`).

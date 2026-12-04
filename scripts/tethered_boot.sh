@@ -77,7 +77,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 probe_usb_devices() {
-  python3 - <<'PY'
+  local py_bin=""
+  local cand_py
+  cand_py="$(command -v python3 2>/dev/null || true)"
+  if [[ -n "$cand_py" && "$cand_py" != "/usr/bin/python3" ]] && "$cand_py" -c 'import sys' >/dev/null 2>&1; then
+    py_bin="$cand_py"
+  fi
+
+  if [[ -n "$py_bin" ]]; then
+    "$py_bin" - <<'PY'
 import re, shutil, subprocess, sys
 
 pid_labels = {
@@ -179,6 +187,94 @@ if shutil.which("idevice_id"):
 
 sys.exit(10 if restore_detected else 0)
 PY
+    return $?
+  fi
+
+  # Pure ioreg + awk fallback (works on clean macOS without Python / Xcode CLT)
+  /usr/sbin/ioreg -p IOUSB -l -w 0 2>/dev/null | /usr/bin/awk '
+    function pid_label(p) {
+      if (p == 4642) return "WTF Mode"
+      if (p == 4647) return "DFU Mode"
+      if (p == 4737) return "Recovery Mode"
+      if (p == 4752) return "iPhone 2G Normal/Restore Mode"
+      if (p == 4754) return "iPhone 3G Normal/Restore Mode"
+      if (p >= 4752 && p <= 4783) return "iOS Normal/Restore Mode"
+      return "Apple USB Device"
+    }
+    function is_ios_pid(p) {
+      return (p == 4642 || p == 4647 || p == 4737 || (p >= 4752 && p <= 4783))
+    }
+    function flush_dev(    low, lbl, nm) {
+      if (node == "") return
+      nm = (pname != "" ? pname : node)
+      low = tolower(nm " " node)
+      if (vid == 1452) {
+        apple_cnt++
+        apple_name[apple_cnt] = nm
+        apple_pid[apple_cnt] = pid
+        if (is_ios_pid(pid) || low ~ /(iphone|ipad|ipod|apple mobile)/) {
+          ios_cnt++
+          ios_name[ios_cnt] = nm
+          ios_pid[ios_cnt] = pid
+          ios_has_pid[ios_cnt] = has_pid
+          ios_serial[ios_cnt] = (serial != "" ? serial : "N/A")
+        }
+      } else if (low ~ /(iphone|apple mobile)/) {
+        ios_cnt++
+        ios_name[ios_cnt] = nm
+        ios_pid[ios_cnt] = pid
+        ios_has_pid[ios_cnt] = has_pid
+        ios_serial[ios_cnt] = (serial != "" ? serial : "N/A")
+      }
+    }
+    /\+-o .*<class / {
+      flush_dev()
+      line = $0
+      sub(/^.*\+-o[[:space:]]+/, "", line)
+      sub(/[[:space:]]+<class .*$/, "", line)
+      node = line; vid = -1; pid = 0; has_pid = 0; pname = ""; serial = ""
+      next
+    }
+    /"idVendor"[[:space:]]*=[[:space:]]*[0-9]+/ {
+      v = $0; sub(/^.*=[[:space:]]*/, "", v); sub(/[^0-9].*$/, "", v)
+      vid = v + 0; next
+    }
+    /"idProduct"[[:space:]]*=[[:space:]]*[0-9]+/ {
+      v = $0; sub(/^.*=[[:space:]]*/, "", v); sub(/[^0-9].*$/, "", v)
+      pid = v + 0; has_pid = 1; next
+    }
+    /"USB Product Name"[[:space:]]*=[[:space:]]*"/ {
+      v = $0; sub(/^.*=[[:space:]]*"/, "", v); sub(/".*$/, "", v)
+      pname = v; next
+    }
+    /"USB Serial Number"[[:space:]]*=[[:space:]]*"/ {
+      v = $0; sub(/^.*=[[:space:]]*"/, "", v); sub(/".*$/, "", v)
+      serial = v; next
+    }
+    END {
+      flush_dev()
+      restore_detected = 0
+      print "=== macOS USB Probe (ioreg IOUSB) ==="
+      if (ios_cnt > 0) {
+        for (i = 1; i <= ios_cnt; i++) {
+          if (ios_has_pid[i]) {
+            if (ios_pid[i] >= 4752 && ios_pid[i] <= 4783) restore_detected = 1
+            printf "  * %s | VID=0x05ac PID=0x%04x (%s) | Serial=%s\n", ios_name[i], ios_pid[i], pid_label(ios_pid[i]), ios_serial[i]
+          } else {
+            printf "  * %s | (USB properties restricted by sandbox; node present)\n", ios_name[i]
+          }
+        }
+      } else if (apple_cnt > 0) {
+        print "  (No iPhone/iOS device matched; other Apple USB devices on bus:)"
+        for (i = 1; i <= apple_cnt; i++) {
+          printf "  - %s (PID=0x%04x)\n", apple_name[i], apple_pid[i]
+        }
+      } else {
+        print "  (No iPhone/iOS USB device detected on IOUSB bus)"
+      }
+      exit (restore_detected ? 10 : 0)
+    }
+  '
 }
 
 if [[ "$USB_CHECK_ONLY" -eq 1 ]]; then

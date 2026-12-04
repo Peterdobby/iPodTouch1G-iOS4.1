@@ -7,7 +7,7 @@
 > **防止变砖保障**：
 > - **无 `.bbfw` 基带固件**：构建与刷入流程严格校验并排除任何 `.bbfw` 文件（`idevicerestore -e -c -x -R`），完整保留初代 2G 原厂基带。
 > - **无 NOR 擦写**：板载 NOR 保持原厂 iOS 3.1.3（`7E18`），4.1 内核的 `AppleEffaceableNOR` 已被重定向至纯内存存储，绝不读写 NOR Flash。
-> - **可逆**：强制重启后或使用官方 `iPhone1,1_3.1.3_7E18_Restore.ipsw` 即可随时恢复原厂 3.1.3 系统。
+> - **可逆**：由于板载 NOR 与基带未被修改，随时强制重启进入 DFU/恢复模式并刷回官方 `iPhone1,1_3.1.3_7E18_Restore.ipsw` 即可恢复原厂 3.1.3 系统。
 > - **电脑引导启动**：由于 NOR 中原厂 3.1.3 `LLB`/`iBoot` 仅信任原厂签名，每次冷启动均需先进入兼容的无签名引导 DFU 状态，再通过电脑执行 `./scripts/tethered_boot.sh` 引导进入 4.1。
 
 ---
@@ -53,7 +53,7 @@ iPhone2G-iOS4.1/
 ├── scripts/
 │   ├── unpack_ipsw.py           # 从原厂 IPSW 解密内核、DeviceTree、iBoot 等组件
 │   ├── parse_dt.py              # 二进制 DeviceTree 解析与结构对比工具
-│   ├── analyze_kernels.py       # 内核 Mach-O 段与 __PRELINK_INFO kext 对比工具
+│   ├── analyze_kernels.py       # （仅 Git 仓库）内核 Mach-O 段与 __PRELINK_INFO kext 对比工具
 │   ├── vfdecrypt.py             # 纯 Python 实现 encrcdsa v2 DMG 解密器
 │   ├── hfs_audit.py             # 纯 Python UDIF blkx + HFS+/HFSX 只读审计工具
 │   ├── decrypt_and_audit_fs.py  # 解密 3.1.3 RootFS、4.1 RootFS 与 4.1 恢复 Ramdisk
@@ -84,9 +84,11 @@ iPhone2G-iOS4.1/
   - 来自 `xpwn`：`xpwntool`、`dmg`、`hfsplus`（仅依赖 macOS 系统 `libz` / `libbz2` / `libSystem`）
   - 来自 `libimobiledevice`：`irecovery`、`idevicerestore`、`idevicesyslog`、`ideviceinfo`、`usbmuxd` 及全部 7 个 `@executable_path/lib/*.dylib` 依赖库（`libimobiledevice`、`libirecovery`、`libusbmuxd`、`libimobiledevice-glue`、`libplist`、`libtatsu`、`libideviceactivation`）
 - **设备进入前置环境（外部工具）**：
-  - 一台 Windows 电脑或虚拟机运行 **iREB**（选择 **iPhone 2G** 模式）或早期 `redsn0w`，用于将初代 iPhone 2G（S5L8900）置入允许加载自定义 IMG3 的 DFU 状态（现代 `ipwnder32` / `gaster` 对 S5L8900 兼容不佳，建议使用 iREB）。
+  - Windows 上的 **iREB**（选择 **iPhone 2G** 模式），用于将 **WTF Mode** 下的初代 iPhone 2G（S5L8900）置入 **Pwned DFU** 状态。（*若在 macOS 虚拟机中运行 Windows，需确保访达不会抢先接管 WTF Mode 导致提前跳进普通 DFU；不熟悉关闭访达接管的用户不建议在虚拟机内操作。Windows 端也请确保关闭 iTunes 避免自动抢占。*）
 
 ### 一键复现构建
+
+> **Release 压缩包说明**：GitHub Release 压缩包（`iPhone2G-iOS4.1-h5sandbox-release.zip`）仅打包构建/刷机脚本、macOS 通用 CLI 工具与文档，**不包含任何苹果原厂或修改后的固件**。下载解压（或克隆本仓库）后，将两份官方 IPSW 放入 `ipsw/` 并在本地执行 `./build_all.sh` 即可完成构建。
 
 1. 安装依赖与 Xcode Command Line Tools：
    ```zsh

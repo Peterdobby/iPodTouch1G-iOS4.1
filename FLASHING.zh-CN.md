@@ -18,29 +18,35 @@
 
 ## 准备工作
 
-1. **构建主机**：macOS（已实测 `macOS 15.8.3` `x86_64`；`tools/macos/*` 为 `x86_64` + `arm64` 通用二进制），需安装 `Python 3.11+`、Xcode Command Line Tools（`xcode-select --install`）以及 `pycryptodome`（`pip3 install -r requirements.txt`）。
-2. **DFU 引导准备工具**：Windows 主机或虚拟机中的 **iREB**（选择 **iPhone 2G** 入口）用于让 S5L8900 iPhone 2G 进入可接收定制 IMG3 的 DFU 状态。该步骤不建议在macOS虚拟机操作，因为iREB必须让设备处于WTF Mode才能工作，而macOS的访达很容易会接管并使设备提前进入普通DFU导致失败。同理，避免Windows上的iTunes自动弹出与设备通信，如果发生，请确保其关闭所有相关进程后重新进入DFU。
-3. **苹果官方 IPSW**：将以下两份未修改原厂固件放入 `ipsw/` 目录（校验值见 [`ipsw/README.md`](ipsw/README.md)）：
+1. **操作与构建主机**：macOS（已实测 `macOS 15.8.3` `x86_64`；`tools/macos/*` 为 `x86_64` + `arm64` 通用二进制），安装 `Python 3.11+`、Xcode Command Line Tools（`xcode-select --install`）以及 `pycryptodome`（`pip3 install -r requirements.txt`）。
+2. **解压与解除隔离**：下载解压 Release 压缩包（`iPhone2G-iOS4.1-h5sandbox-release.zip`，**不含任何苹果原厂或修改后的固件**）或克隆本仓库，移除 macOS Gatekeeper 隔离标记并进入目录：
+   ```zsh
+   unzip iPhone2G-iOS4.1-h5sandbox-release.zip
+   xattr -dr com.apple.quarantine iPhone2G-iOS4.1
+   cd iPhone2G-iOS4.1
+   ```
+3. **DFU 引导准备工具**：Windows 上的 **iREB**（选择 **iPhone 2G** 入口），用于让 S5L8900 iPhone 2G 进入可接收定制 IMG3 的 DFU 状态。该步骤不建议在 macOS 虚拟机操作，因为 iREB 必须让设备处于 WTF Mode 才能工作，而 macOS 的访达很容易会接管并使设备提前进入普通 DFU 导致失败。同理，避免 Windows 上的 iTunes 自动弹出与设备通信，如果发生，请确保关闭所有相关进程后重新进入 WTF/DFU。
+4. **苹果官方 IPSW**：将以下两份未修改原厂固件放入 `ipsw/` 目录（校验值见 [`ipsw/README.md`](ipsw/README.md)）：
    - `ipsw/iPhone1,1_3.1.3_7E18_Restore.ipsw`
    - `ipsw/iPhone1,2_4.1_8B117_Restore.ipsw`
-4. **运行完整构建**：
+5. **本地运行完整构建**：
    ```zsh
    ./build_all.sh
    ```
-   构建成功后，`out/` 目录下会生成 `iBSS.m68ap.pwned.dfu`、`iBEC.m68ap.4.1.dfu`、`DeviceTree.m68ap.4.1.img3`、`kernelcache.m68ap.4.1.img3`、`ramdisk_4.1_restore.img3` 及定制刷机包目录 `out/custom_ipsw_4.1_m68ap/`。
+   构建成功后，`out/` 目录下会生成 `iBSS.m68ap.pwned.dfu`、`iBSS.m68ap.stock.dfu`、`iBEC.m68ap.4.1.dfu`、`DeviceTree.m68ap.4.1.img3`、`kernelcache.m68ap.4.1.img3`、`ramdisk_4.1_restore.img3` 及定制刷机包目录 `out/custom_ipsw_4.1_m68ap/`。
 
 ---
 
 ## 第一步：进入支持无签名 IMG3 的 DFU 状态并校验
 
-1. 让 iPhone 2G 进入标准 DFU 模式（USB `PID=0x1227`），在 Windows / 虚拟机中用 **iREB（选 iPhone 2G）** 完成 S5L8900 DFU 准备。
+1. 在 Windows 下（确保关闭 iTunes 避免抢占设备）让处于 **WTF Mode（`0x1222`）** / DFU 状态的 iPhone 2G 通过 **iREB（选 iPhone 2G）** 进入 **Pwned DFU**。
 2. 将手机接入 Mac 的 USB 接口，运行预检脚本确认状态并获取设备 ECID：
    ```zsh
    ./scripts/tethered_boot.sh --check
    ```
-   - 在输出 `=== Device Info ===` 中记下你的 **ECID**（例如 `ECID: 0x000001af...`），第三步刷机需要传入 `--ecid 0x...`。
+   - 在输出 `=== Device Info ===` 中记下你的 **ECID**（例如 `ECID: 0x00000123456789ab`），第三步刷机需要传入 `--ecid 0x...`。
    - 正常输出应为：`[OK] Pwned DFU check PASSED: patched iBSS booted into Recovery Mode.`。
-   - 若提示仍在校验 IMG3 签名（或运行 `./scripts/tethered_boot.sh --diag` 确认），请长按 `电源 + Home` 10 秒重启并重新进 DFU 后再跑一次 iREB。
+   - 若提示仍在校验 IMG3 签名（或运行 `./scripts/tethered_boot.sh --diag` 确认），请长按 `电源 + Home` 10 秒重启并重新进 WTF/DFU 后再跑一次 iREB。
 
 ---
 
@@ -97,7 +103,7 @@
 
 ## 第四步：引导进入 iOS 4.1 桌面（`h5sandbox`）
 
-1. 让 iPhone 2G 再次进入Pwned DFU 状态（DFU -> iREB `iPhone 2G`）。
+1. 让 iPhone 2G 再次进入 Pwned DFU 状态（WTF Mode -> Windows 下 **iREB** `iPhone 2G`）。
 2. 连上 Mac 运行：
    ```zsh
    ./scripts/tethered_boot.sh
@@ -113,7 +119,7 @@
 
 ---
 
-## 诊断用内核（面向开发者）
+## 诊断用内核（可选 / 面向开发者）
 
 如果构建时加入了 `--diag-variants`（`./build_all.sh --diag-variants`），可在 `out/diag/` 下获得用于排错的多种二分内核缓存，并通过 `--kc` 无损直接加载测试，无需重刷 NAND：
 
@@ -131,4 +137,4 @@
 
 整个过程未修改过 NOR 与 2G 基带：
 1. 将手机置入标准 DFU 或 Recovery 模式（长按 `电源 + Home` 约 10 秒）。
-2. 直接通过 Finder / iTunes 或 `./tools/macos/idevicerestore -e ipsw/iPhone1,1_3.1.3_7E18_Restore.ipsw` 刷回原厂 iOS 3.1.3 即可完全复原。
+2. 将原厂 `iPhone1,1_3.1.3_7E18_Restore.ipsw` 放入 `ipsw/` 目录（校验值见 [`ipsw/README.md`](ipsw/README.md)），直接通过 Finder / iTunes 或 `./tools/macos/idevicerestore -e ipsw/iPhone1,1_3.1.3_7E18_Restore.ipsw` 刷回原厂 iOS 3.1.3 即可完全复原。
