@@ -1,0 +1,25 @@
+# Official Apple IPSWs (user-supplied, never committed)
+ipsw/*.ipsw
+ipsw/*.dmg
+
+# Intermediate analysis/build artifacts & generated outputs
+work/
+out/
+
+# Firmware / binary extensions safety net
+*.ipsw
+*.dmg
+*.hfs
+*.img3
+*.dfu
+*.macho
+*.bbfw
+*.panic.plist
+DeviceTree.m68ap.4.1.bin
+DeviceTree.m68ap.4.1.txt
+
+# Python & macOS
+__pycache__/
+*.py[cod]
+.DS_Store
+*.log
