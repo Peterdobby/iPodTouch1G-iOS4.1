@@ -1,56 +1,84 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | [Flashing Guide (EN)](FLASHING.md) | [刷入教程 (简体中文)](FLASHING.zh-CN.md)
 
-# Flashing & Tethered Boot Guide (English)
+# iPod touch 1G (`iPod1,1` / `N45AP`) Flashing & Tethered Boot Guide (English)
 
-This guide explains how to build, flash the custom iOS 4.1 (`8B117`) RootFS to NAND, and tethered-boot an **iPhone 2G (`iPhone1,1` / `M68AP`)** cleanly and safely.
+This guide explains how to flash the built custom iOS 4.1 (`8B117`) RootFS to NAND and tethered-boot an **iPod touch 1G (`iPod1,1` / `N45AP`, S5L8900, `BDID=0x02`)** safely.
 
 > **Read Before Proceeding**:
-> - **This guide is very experimental. And you will be responsible for any harm done to your devices.**
-> - **The Device needs to be running os 3.1.3 and activated. After the flash all existing data on your iPhone 2G will be erased.**
-> - **Baseband and NOR remain untouched** (`-e -c -x -R`, zero `.bbfw` files). Your original 3.1.3 NOR bootchain and 2G baseband stay intact.
-> - **Tethered boot**: Every cold reboot drops back to stock 3.1.3 Recovery/DFU until you tethered-boot via Pwned DFU + `./scripts/tethered_boot.sh`.
-> - **Known quirks after flashing**:
->   - **Sync**: Host sync may unexpectedly prompt for a passcode — tap **Cancel** on the prompt to continue.
->   - **Wi-Fi**: Reconnecting a second time to a saved network fails — tap **Forget this Network** and reconnect.
->   - **DeepSleep**: Letting the phone enter DeepSleep causes it to freeze until force-rebooted (`Power + Home` for ~10s).
+> - **Experimental**: All offline builds, binary/DeviceTree/HFSX audits, and custom IPSW checks have passed, but real-device hardware verification on N45AP is still in progress. You are responsible for any risk to your device.
+> - **All existing data will be erased**: Back up your iPod touch 1G (3.1.3) first. Flashing performs an erase restore (`-e`) that repartitions NAND (`MinimumSystemPartition = 800 MiB`, supporting 8 GB / 16 GB / 32 GB models) and wipes user data.
+> - **NOR remains untouched**: `flash_4.1_rootfs.sh` always passes `-e -c -x -R` (`-x` excludes NOR and baseband updates) and enforces zero `.bbfw` files. As defense-in-depth, `out/custom_ipsw_4.1_n45ap` also retains stock Apple-signed 3.1.3 `LLB` and `iBoot`. Your original 3.1.3 NOR bootchain remains intact, so you can always restore stock 3.1.3.
+> - **Tethered boot**: Every cold reboot or power-off returns to the stock 3.1.3 NOR bootchain until you re-enter Pwned DFU and run `./scripts/tethered_boot.sh`.
+> - **Hardware bring-up notes**: Validate kernel boot and USB enumeration with `--ramdisk` first, and keep `work/flash_n45_*.log` and `idevicesyslog` captures for diagnosing audio (WM8758), Wi-Fi, sleep/wake, or keybag behavior on real hardware.
+
+---
+
+## Recommended: Interactive All-in-One Kit `./flash_n45.sh` (Persistent Finder Shield)
+
+Modeled after **Legacy-iOS-Kit**, run `./flash_n45.sh` from the repository root to complete the **entire flashing & tethered-boot workflow inside one continuous session**:
+- Suspends macOS Finder device agents (`AMPDevicesAgent`, `AMPDeviceDiscoveryAgent`, `MobileDeviceUpdater`) on launch and keeps them paused **across every transition** (`WTF -> Pwnage 2.0 -> Ramdisk -> RootFS Flash -> Tethered Boot`), automatically resuming them only when you quit the kit (or pass `--no-finder` and resume later with `./flash_n45.sh --resume-finder`).
+- Automatically tracks device state and captures your **ECID** once in Pwned DFU so you never have to copy-paste it manually.
+
+```zsh
+./flash_n45.sh
+```
+
+The interactive menu covers one-click full install (`[1]`), tethered boot (`[2]`), individual stages (`[3]`-`[5]`, including instant USB mode switching on retry), diagnostics & live `idevicesyslog` capture (`[6]`), and returning to stock iOS 3.1.3 (`[7]`).
+
+> The manual step-by-step commands below remain available for debugging or automation.
 
 ---
 
 ## Prerequisites
 
-1. **Host OS & Build Dependencies**: macOS (verified on macOS `15.8.3` `x86_64`; bundled `tools/macos/*` are universal `x86_64` + `arm64` binaries), Python 3.11+, Xcode Command Line Tools (`xcode-select --install`), and `pycryptodome` (`pip3 install -r requirements.txt`).
-2. **Download & Prepare**: Extract the Release archive (`iPhone2G-iOS4.1-h5sandbox-release.zip`, which contains no Apple or modified firmware) or clone the repository, clear macOS Gatekeeper quarantine, and enter the folder:
+1. **Host OS & Dependencies**: macOS (`tools/macos/*` are universal `x86_64` + `arm64` binaries), Python 3.11+, and Xcode Command Line Tools (`xcode-select --install`).
+2. **Clear Gatekeeper Quarantine** (if extracted from a zip archive):
    ```zsh
-   unzip iPhone2G-iOS4.1-h5sandbox-release.zip
-   xattr -dr com.apple.quarantine iPhone2G-iOS4.1
-   cd iPhone2G-iOS4.1
+   xattr -dr com.apple.quarantine .
    ```
-3. **Pwned DFU Utility**: An iPhone 2G S5L8900 Pwned DFU tool — **iREB** (`iPhone 2G` option, Windows). Please note that this step is not recommended to operate with a VM on macOS, as iREB only works with WTF Mode. If Finder connects to the device, it is highly possible that it will enter normal DFU and ruins everything. For the same reason, prevent iTunes from automatically connecting the device. If it happens, please make sure any related process is closed and re-enter WTF/DFU.
-4. **Stock IPSWs**: Place both unmodified official Apple IPSWs in `ipsw/` (see [`ipsw/README.md`](ipsw/README.md)):
-   - `ipsw/iPhone1,1_3.1.3_7E18_Restore.ipsw`
-   - `ipsw/iPhone1,2_4.1_8B117_Restore.ipsw`
-5. **Build locally first**:
-   ```zsh
-   ./build_all.sh
-   ```
-   Wait until `out/` contains `iBSS.m68ap.pwned.dfu`, `iBSS.m68ap.stock.dfu`, `iBEC.m68ap.4.1.dfu`, `DeviceTree.m68ap.4.1.img3`, `kernelcache.m68ap.4.1.img3`, `ramdisk_4.1_restore.img3`, and `custom_ipsw_4.1_m68ap/`.
+3. **No Windows / iREB Needed (Native macOS Pwnage 2.0)**: Modeled after **Legacy-iOS-Kit**'s `device_s5l8900xall()`, this repo builds `out/WTF.s5l8900xall.pwned.dfu` (`SRTG: iBoot-636.66.3x`) directly and `./scripts/tethered_boot.sh --pwn` temporarily suspends macOS Finder device agents (`AMPDevicesAgent`, `AMPDeviceDiscoveryAgent`, `MobileDeviceUpdater`, automatically resumed on exit) so Finder never hijacks **WTF Mode (`0x1222`)**.
+   - **S5L8900 USB Tip**: On USB-C / Apple Silicon Macs, use a **simple USB-C-to-USB-A dongle** rather than a multi-port USB-C dock/hub if S5L8900 fails to enumerate in DFU.
+   - *Optional fallback*: Windows **iREB** (`iPod touch 1G` mode) still works if preferred.
+4. **Verify Built Artifacts & Custom IPSW**:
+   - To build everything from scratch, run `./build_all.sh` (see [`ipsw/README.md`](ipsw/README.md) for the three required Apple IPSWs).
+   - If the firmware components are already built and you only want to assemble/verify `out/WTF.s5l8900xall.pwned.dfu` and the `idevicerestore` custom IPSW directory:
+     ```zsh
+     .venv/bin/python scripts/build_n45_ipsw.py
+     .venv/bin/python scripts/verify_n45.py
+     ```
+   - Confirm `out/` contains:
+     - `out/WTF.s5l8900xall.pwned.dfu` (native macOS Pwnage 2.0 payload)
+     - `out/iBSS.n45ap.4.1.dfu`, `out/iBSS.n45ap.stock.dfu`, `out/iBEC.n45ap.4.1.dfu`
+     - `out/DeviceTree.n45ap.4.1.img3`, `out/kernelcache.n45ap.4.1.img3`, `out/ramdisk.n45ap.4.1.img3`
+     - `out/custom_ipsw_4.1_n45ap/` (with `Restore.plist` and `BuildManifest.plist`)
+   - Optional offline dry-run (no USB access):
+     ```zsh
+     ./scripts/tethered_boot.sh --pwn --dry-run
+     ./scripts/tethered_boot.sh --dry-run
+     ./scripts/flash_4.1_rootfs.sh --ecid 0x00000123456789ab --dry-run
+     ```
 
 ---
 
-## Step 1: Enter Genuine Pwned DFU Mode
+## Step 1: Enter Pwned DFU Directly on macOS from WTF Mode (`0x1222`) & Get ECID
 
-1. Place your iPhone 2G into **WTF Mode** (`0x1222`) / DFU on Windows (make sure iTunes is closed so it does not auto-connect) and run **iREB** (`iPhone 2G` mode) to put S5L8900 into **Pwned DFU**.
-2. Plug the iPhone 2G into your Mac over USB and run our preflight check:
+1. **Start `--pwn` FIRST** (so macOS Finder agents are suspended before you press buttons to enter WTF Mode):
+   ```zsh
+   ./scripts/tethered_boot.sh --pwn
+   ```
+2. Follow the prompt to put your USB-connected iPod touch 1G into **WTF Mode (`0x1222`)**:
+   - Hold `Power (Top) + Home` for ~10s until the screen goes black (+2s).
+   - Release `Power (Top)` and keep holding `Home` for ~10s until `Detected WTF Mode (0x1222)` appears.
+3. The script automatically sends `out/WTF.s5l8900xall.pwned.dfu` (Pwnage 2.0), waits for **Pwned DFU (`0x1227`)**, verifies **`SRTG: iBoot-636.66.3x`** and **`CPID: 0x8900 / BDID: 0x02 (n45ap)`**, and prints your **`Detected ECID: 0x...`** (save it for Step 3).
+4. (Optional) Verify patched `iBSS.n45ap.4.1.dfu` enters Recovery Mode:
    ```zsh
    ./scripts/tethered_boot.sh --check
    ```
-   - Also write down your **ECID** printed in `=== Device Info ===` (for example `ECID: 0x00000123456789ab`), as you will pass it to `flash_4.1_rootfs.sh --ecid <YOUR_ECID>`.
-   - Expected result: `[OK] Pwned DFU check PASSED: patched iBSS booted into Recovery Mode.`
-   - If it fails and says bootloader is still verifying IMG3 signatures (or run `./scripts/tethered_boot.sh --diag` to confirm), force-reboot (`Power + Home` 10s), re-enter WTF/DFU on Windows (with iTunes/Finder not interfering), and re-run **iREB**.
+   - Note: If your device is already in `WTF Mode (0x1222)`, running `--check`, `--ramdisk`, or `./scripts/tethered_boot.sh` directly will also auto-pwn via Pwnage 2.0.
 
 ---
 
-## Step 2: Boot the 4.1 Restore Ramdisk & Verify USB Enumeration
+## Step 2: Boot the 4.1 Restore Ramdisk & Verify USB Enumeration (`PID=0x1291`)
 
 With the device in Pwned DFU (or already at Pwned Recovery from Step 1 `--check`):
 
@@ -59,82 +87,91 @@ With the device in Pwned DFU (or already at Pwned Recovery from Step 1 `--check`
 ```
 
 What happens:
-1. Uploads patched `iBSS` -> `iBEC` -> `DeviceTree.m68ap.4.1.img3` -> `ramdisk_4.1_restore.img3` (`standardMuxOnly` + patched `asr`) -> `kernelcache.m68ap.4.1.img3`.
-2. Boots the 4.1 Restore Ramdisk on the phone (screen shows verbose kernel boot logs ending in `restored_external` startup).
-3. Polls macOS `ioreg IOUSB` up to 30 seconds for **`PID=0x1290` (`iPhone 2G Normal/Restore Mode`)**.
+1. Sends `iBSS.n45ap.4.1.dfu` -> `iBEC.n45ap.4.1.dfu` -> hybrid `DeviceTree.n45ap.4.1.img3` -> patched `ramdisk.n45ap.4.1.img3` (`iPod1,1 / 0x1291 / standardMuxOnly` + patched `asr`) -> `kernelcache.n45ap.4.1.img3`.
+2. Verbose kernel logs scroll on screen until `restored_external` starts.
+3. Polls macOS `ioreg IOUSB` for up to 30 seconds waiting for **`PID=0x1291` (`iPod touch 1G Normal/Restore Mode`)**.
 
-If `PID=0x1290` does not appear within 30 seconds:
-- Unplug and re-plug the 30-pin USB cable **once** (leaving the Ramdisk running on the phone), then check again:
+If `PID=0x1291` does not appear within 30 seconds:
+- Unplug and re-plug the 30-pin USB cable **once** (leaving the Ramdisk running), then check:
   ```zsh
   ./scripts/tethered_boot.sh --usb-check
+  ```
+- If still absent, reboot into Pwned DFU and inspect USB/PMU kernel logs on screen:
+  ```zsh
+  ./scripts/tethered_boot.sh --ramdisk --usb-debug
   ```
 
 ---
 
 ## Step 3: Flash the Custom iOS 4.1 RootFS to NAND
 
-Once `./scripts/tethered_boot.sh --usb-check` shows `PID=0x1290`, flash the custom RootFS using your device ECID from Step 1:
+Once `--usb-check` confirms **`PID=0x1291`**, flash the custom RootFS using your ECID from Step 1:
 
 ```zsh
 ./scripts/flash_4.1_rootfs.sh --ecid 0x<YOUR_ECID>
 ```
 
-Safety checks enforced automatically by `flash_4.1_rootfs.sh`:
-- Scans `out/custom_ipsw_4.1_m68ap/` and **aborts immediately** if any `.bbfw` exists.
-- Invokes `tools/macos/idevicerestore -i <ECID> -e -c -x -R -d -d -d -y out/custom_ipsw_4.1_m68ap/`:
-  - `-x`: excludes all NOR and Baseband updates.
-  - `-c`: custom firmware mode.
-  - `-e`: erase restore (clean NAND partition + RootFS flash).
+Safety checks automatically enforced by `flash_4.1_rootfs.sh`:
+- Confirms `out/offline-verification.json` passed.
+- Runs `idevicerestore --ipsw-info` to verify `out/custom_ipsw_4.1_n45ap/` strictly targets `iPod1,1 / N45AP / ChipID 8900 / BoardID 02 / iOS 4.1 (8B117)`.
+- Scans `out/custom_ipsw_4.1_n45ap/` and aborts if any `.bbfw` file exists.
+- Verifies `PID=0x1291` is present on macOS IOUSB before invoking restore.
+- Runs `tools/macos/idevicerestore -i <ECID> -e -c -x -R -d -d -d -y out/custom_ipsw_4.1_n45ap/`:
+  - `-x`: excludes NOR and baseband updates;
+  - `-c`: custom firmware mode;
+  - `-e`: erase restore (`MinimumSystemPartition=800 MiB`, 8/16/32 GB padding);
+  - `-R`: restores directly from Restore Mode Ramdisk.
+- Saves the full debug restore transcript to `work/flash_n45_<timestamp>.log`.
 
 ### Troubleshooting USB Handle Conflicts on macOS
-If `idevicerestore` fails to connect to the Restore Ramdisk via system `/var/run/usbmuxd`:
-1. Probe private `usbmuxd`:
+If `idevicerestore` cannot connect to the Restore Ramdisk via system `/var/run/usbmuxd`:
+1. Try `idevicerestore`'s native exclusive USB mode first:
+   ```zsh
+   ./scripts/flash_4.1_rootfs.sh --ecid 0x<YOUR_ECID> --exclusive-usb
+   ```
+2. Or probe USB claiming with bundled private `usbmuxd`:
    ```zsh
    ./scripts/flash_4.1_rootfs.sh --probe-only
    ```
-2. If system `com.apple.usbmuxd` or `com.apple.deviceinterfaced` holds exclusive access to `AppleUSBMux`, temporarily unload them (requires `sudo`; automatically restored on exit):
+3. If system `com.apple.usbmuxd` or `com.apple.deviceinterfaced` holds exclusive access, temporarily unload them (requires `sudo`; automatically restored on exit):
    ```zsh
    ./scripts/flash_4.1_rootfs.sh --ecid 0x<YOUR_ECID> --stop-system-usbmuxd
    ```
 
-When flashing completes, the device reboots automatically. Because NOR retains stock 3.1.3 bootloaders, it will **not** boot iOS 4.1 untethered — proceed to Step 4!
+When flashing finishes, the device reboots automatically. Because stock 3.1.3 NOR is untouched, proceed to Step 4 to tethered-boot iOS 4.1.
 
 ---
 
-## Step 4: Tethered Boot into iOS 4.1 (`h5sandbox`)
+## Step 4: Tethered Boot into iOS 4.1 (`8B117`)
 
-1. Put the iPhone 2G into **Pwned DFU** again (`WTF Mode` -> **iREB** `iPhone 2G` on Windows).
-2. Connect to your Mac and run:
+1. Re-enter **Pwned DFU** directly on macOS via Pwnage 2.0:
+   ```zsh
+   ./scripts/tethered_boot.sh --pwn
+   ```
+2. Tethered-boot iOS 4.1:
    ```zsh
    ./scripts/tethered_boot.sh
    ```
-3. Verbose kernel logs scroll on screen, followed by SpringBoard boot into **iOS 4.1 (`8B117`)**.
-4. Verify USB device connection & inspect live syslog from macOS:
+3. Observe verbose kernel boot logs on screen as iOS 4.1 (`8B117`) boots from NAND.
+4. Check USB status and capture live syslog from macOS:
    ```zsh
    ./scripts/tethered_boot.sh --usb-check
    ./tools/macos/ideviceinfo
-   ./tools/macos/idevicesyslog > m68_4.1_syslog.txt
+   ./tools/macos/idevicesyslog > n45_4.1_syslog.txt
    ```
-   - *Reminder*: Every time the phone fully powers off, restarts, or freezes in DeepSleep, hold `Power + Home` (~10s), enter Pwned DFU, and repeat `./scripts/tethered_boot.sh`. Your NAND `/private/var` data stays preserved across tethered boots!
-
----
-
-## Diagnostic Kernelcaches (Optional / For Developers)
-
-If you build with `./build_all.sh --diag-variants` (or `python3 scripts/patch_bootchain.py --diag-variants`), diagnostic kernelcaches are written to `out/diag/` and can be tested without reflashing NAND via `--kc`:
-
-```zsh
-# Example: persistent on-screen verbose console + H5/cdevsw IOLog breadcrumbs
-./scripts/tethered_boot.sh --kc out/diag/kernelcache.m68ap.4.1.h5_screenlog.img3
-
-# Example: boot without MuxIOH5Adapter / Sandbox H5 patches
-./scripts/tethered_boot.sh --kc out/diag/kernelcache.m68ap.4.1.noh5.img3
-```
+   - *Reminder*: After any full power-off or reboot, hold `Power + Home` (~10s), re-enter Pwned DFU, and run `./scripts/tethered_boot.sh`. Your NAND `/private/var` data stays intact.
+   - To test an alternate/diagnostic kernelcache without reflashing NAND:
+     ```zsh
+     ./scripts/tethered_boot.sh --kc /path/to/custom_kernelcache.img3
+     ```
 
 ---
 
 ## Returning to Stock iOS 3.1.3
 
-NOR and the 2G baseband were never modified:
-1. Enter DFU or Recovery Mode (`Power + Home` 10s).
-2. Download or supply unmodified `ipsw/iPhone1,1_3.1.3_7E18_Restore.ipsw` (see [`ipsw/README.md`](ipsw/README.md)) and restore it via Finder / iTunes / `idevicerestore` (`./tools/macos/idevicerestore -e ipsw/iPhone1,1_3.1.3_7E18_Restore.ipsw`).
+NOR was never modified:
+1. Enter standard DFU or Recovery Mode (`Power + Home` ~10s).
+2. Restore unmodified `ipsw/iPod1,1_3.1.3_7E18_Restore.ipsw` via Finder / iTunes or:
+   ```zsh
+   ./tools/macos/idevicerestore -e ipsw/iPod1,1_3.1.3_7E18_Restore.ipsw
+   ```

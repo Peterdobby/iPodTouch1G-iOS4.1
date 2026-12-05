@@ -17,8 +17,12 @@ out/
 *.panic.plist
 DeviceTree.m68ap.4.1.bin
 DeviceTree.m68ap.4.1.txt
+DeviceTree.n45ap.4.1.bin
+DeviceTree.n45ap.4.1.txt
+*_syslog*.txt
 
 # Python & macOS
+.venv/
 __pycache__/
 *.py[cod]
 .DS_Store

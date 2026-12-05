@@ -110,7 +110,7 @@ def run_hfsplus(*args: str):
     return res
 
 
-def main():
+def main(device="iPhone1,1", product_id=4752, output_path=None, sync_custom=True):
     assert os.path.isfile(IPSW_41), f"Missing {IPSW_41}"
     assert os.path.isfile(HFSPLUS), f"Missing {HFSPLUS}"
     os.makedirs(os.path.dirname(RD_DMG), exist_ok=True)
@@ -138,13 +138,13 @@ def main():
         with open(orig_plist, "rb") as f:
             pl = plistlib.loads(f.read())
 
-        old_cfg = pl["devices"]["iPhone1,1"]["ConfigurationDescriptors"]
-        pl["devices"]["iPhone1,1"]["ConfigurationDescriptors"] = "standardMuxOnly"
+        old_cfg = pl["devices"][device]["ConfigurationDescriptors"]
+        pl["devices"][device]["ConfigurationDescriptors"] = "standardMuxOnly"
         patched_bytes = plistlib.dumps(pl, fmt=plistlib.FMT_BINARY)
         with open(patched_plist, "wb") as f:
             f.write(patched_bytes)
         print(
-            f"Patched iPhone1,1 ConfigurationDescriptors: {old_cfg!r} -> 'standardMuxOnly' "
+            f"Patched {device} ConfigurationDescriptors: {old_cfg!r} -> 'standardMuxOnly' "
             f"({os.path.getsize(orig_plist)} B -> {len(patched_bytes)} B)"
         )
 
@@ -164,8 +164,8 @@ def main():
         run_hfsplus("extract", PLIST_IN_RD, verify_plist)
         with open(verify_plist, "rb") as f:
             pl_ver = plistlib.loads(f.read())
-        assert pl_ver["devices"]["iPhone1,1"]["ConfigurationDescriptors"] == "standardMuxOnly"
-        assert pl_ver["devices"]["iPhone1,1"]["productID"] == 4752
+        assert pl_ver["devices"][device]["ConfigurationDescriptors"] == "standardMuxOnly"
+        assert pl_ver["devices"][device]["productID"] == product_id
         print("[OK] Verified re-extracted USBDeviceConfiguration.plist inside ramdisk")
 
         run_hfsplus("extract", ASR_IN_RD, verify_asr)
@@ -186,13 +186,14 @@ def main():
     assert rd_patched[0x400:0x402] in (b"H+", b"HX"), "HFS+ header corrupted after patch!"
 
     img3_bytes = build_img3("rdsk", rd_patched, rd_raw)
-    with open(RD_IMG3, "wb") as f:
+    rd_output = output_path or RD_IMG3
+    with open(rd_output, "wb") as f:
         f.write(img3_bytes)
-    print(f"[OK] Built patched ramdisk IMG3 -> {RD_IMG3} ({len(img3_bytes)} bytes)")
+    print(f"[OK] Built patched ramdisk IMG3 -> {rd_output} ({len(img3_bytes)} bytes)")
 
-    if os.path.isdir(os.path.dirname(CUSTOM_IPSW_RD)):
-        shutil.copy2(RD_IMG3, CUSTOM_IPSW_RD)
-        h1 = sha256_file(RD_IMG3)
+    if sync_custom and os.path.isdir(os.path.dirname(CUSTOM_IPSW_RD)):
+        shutil.copy2(rd_output, CUSTOM_IPSW_RD)
+        h1 = sha256_file(rd_output)
         h2 = sha256_file(CUSTOM_IPSW_RD)
         assert h1 == h2, f"SHA-256 mismatch: {h1} != {h2}"
         print(f"[OK] Synced to {CUSTOM_IPSW_RD}\nSHA-256: {h1}")

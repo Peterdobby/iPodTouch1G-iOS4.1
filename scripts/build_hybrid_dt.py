@@ -160,9 +160,11 @@ def build_img3(ident_str: str, data_bytes: bytes, template_raw: bytes = None) ->
     return header + bytes(body)
 
 
-def main():
+def main(board="m68ap", device="iPhone1,1", pmu_bus="i2c0"):
+    dt_native_path = os.path.join(WORK_DIR, "analysis", f"DeviceTree_3.1.3_{board}.bin")
+    ipsw_native_path = os.path.join(IPSW_DIR, f"{device}_3.1.3_7E18_Restore.ipsw")
     os.makedirs(OUT_DIR, exist_ok=True)
-    with open(DT_313_PATH, "rb") as f:
+    with open(dt_native_path, "rb") as f:
         t3 = decode_dt(f.read())
     with open(DT_41_PATH, "rb") as f:
         t4 = decode_dt(f.read())
@@ -243,7 +245,7 @@ def main():
     clcd3["props"]["dot-pitch"] = clcd4["props"]["dot-pitch"]
 
     # 6. /arm-io/i2c0/pmu -> backlight-id, chargetrap-enabled; /charger -> pmu-measured
-    pmu3 = find_node(t3, "/arm-io/i2c0/pmu")
+    pmu3 = find_node(t3, f"/arm-io/{pmu_bus}/pmu")
     pmu4 = find_node(t4, "/arm-io/i2c0/pmu")
     pmu3["props"]["backlight-id"] = pmu4["props"]["backlight-id"]
     pmu3["props"]["chargetrap-enabled"] = pmu4["props"]["chargetrap-enabled"]
@@ -286,19 +288,19 @@ def main():
     ph_map = collect_phandles(decoded)
     verify_phandle_refs(decoded, ph_map)
 
-    bin_out = os.path.join(OUT_DIR, "DeviceTree.m68ap.4.1.bin")
+    bin_out = os.path.join(OUT_DIR, f"DeviceTree.{board}.4.1.bin")
     with open(bin_out, "wb") as f:
         f.write(hybrid_bin)
 
-    txt_out = os.path.join(OUT_DIR, "DeviceTree.m68ap.4.1.txt")
+    txt_out = os.path.join(OUT_DIR, f"DeviceTree.{board}.4.1.txt")
     with open(txt_out, "w") as f:
         f.write("\n".join(dump_tree(decoded)) + "\n")
 
-    with zipfile.ZipFile(IPSW_313_PATH) as z:
-        dt_template = z.read("Firmware/all_flash/all_flash.m68ap.production/DeviceTree.m68ap.img3")
+    with zipfile.ZipFile(ipsw_native_path) as z:
+        dt_template = z.read(f"Firmware/all_flash/all_flash.{board}.production/DeviceTree.{board}.img3")
 
     img3_bytes = build_img3("dtre", hybrid_bin, dt_template)
-    img3_out = os.path.join(OUT_DIR, "DeviceTree.m68ap.4.1.img3")
+    img3_out = os.path.join(OUT_DIR, f"DeviceTree.{board}.4.1.img3")
     with open(img3_out, "wb") as f:
         f.write(img3_bytes)
 
