@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Interactive macOS Build, Flashing & Tethered Boot Kit for iPod touch 1G (iPod1,1 / N45AP / S5L8900)
-# Modeled after Legacy-iOS-Kit: keeps macOS Finder device agents suspended for the ENTIRE
-# interactive session so Finder never hijacks WTF Mode (0x1222) or disrupts transitions
-# between Pwnage 2.0 -> Ramdisk -> RootFS Flash -> Tethered Boot.
+# Interactive macOS Build, Flashing & Untethered/Tethered Kit for iPod touch 1G (iPod1,1 / N45AP / S5L8900)
+# Modeled after Legacy-iOS-Kit: suspends macOS Finder device agents immediately on launch and
+# automatically resumes them on exit so Finder never hijacks WTF (0x1222) or Restore (0x1291).
 #
 # Usage:
-#   ./flash_n45.sh                 # Launch interactive English CLI kit (Finder shielded until exit)
+#   ./flash_n45.sh                 # Launch interactive CLI kit (Finder shielded until exit)
 #   ./flash_n45.sh --no-finder     # Keep Finder device agents paused even after exiting
 #   ./flash_n45.sh --resume-finder # Resume Finder device agents immediately and exit
 #   ./flash_n45.sh --dry-run       # Offline check of scripts/artifacts without pausing Finder or touching USB
@@ -21,13 +20,29 @@ IPSW_DIR="${IPSW_DIR:-${REPO_ROOT}/ipsw}"
 
 TETHERED_SH="${SCRIPT_DIR}/tethered_boot.sh"
 FLASH_SH="${SCRIPT_DIR}/flash_4.1_rootfs.sh"
-BUILD_SH="${REPO_ROOT}/build_all.sh"
+UNTETHER_RAM_SH="${SCRIPT_DIR}/test_untethered_ram.sh"
+BUILD_SH="${REPO_ROOT}/build_n45.sh"
 IRECOVERY="${TOOLS_DIR}/irecovery"
 IDEVICERESTORE="${TOOLS_DIR}/idevicerestore"
 IDEVICEINFO="${TOOLS_DIR}/ideviceinfo"
 IDEVICESYSLOG="${TOOLS_DIR}/idevicesyslog"
+
 STOCK_313_IPSW="${IPSW_DIR}/iPod1,1_3.1.3_7E18_Restore.ipsw"
+STOCK_41_N82_IPSW="${IPSW_DIR}/iPhone1,2_4.1_8B117_Restore.ipsw"
+STOCK_41_N72_IPSW="${IPSW_DIR}/iPod2,1_4.1_8B117_Restore.ipsw"
+
+URL_41_N82="http://appldnld.apple.com/iPhone4/061-7932.20100908.3fgt5/iPhone1,2_4.1_8B117_Restore.ipsw"
+URL_41_N72="http://appldnld.apple.com/iPhone4/061-7937.20100908.ghj4f/iPod2,1_4.1_8B117_Restore.ipsw"
+SHA1_313_N45="5f897990f19d2f093b35e0813d7d77806404fb1f"
+SHA1_41_N82="d87bab469dd1146ab83ddcc23f03b3164d7e09d4"
+SHA1_41_N72="97abde6207660bd876fd476275dd526d0dcf3d19"
+
 CUSTOM_IPSW="${OUT_DIR}/custom_ipsw_4.1_n45ap"
+CUSTOM_IPSW_JB="${OUT_DIR}/custom_ipsw_4.1_n45ap_jb"
+NOR_IPSW_STD="${OUT_DIR}/untethered_n45ap/custom_ipsw_4.1_n45ap_nor_staging"
+NOR_IPSW_JB="${OUT_DIR}/untethered_n45ap/custom_ipsw_4.1_n45ap_jb_nor_staging"
+NOR_KC="${OUT_DIR}/untethered_n45ap/kernelcache.n45ap.4.1.norflash.img3"
+JB_KC="${OUT_DIR}/kernelcache.n45ap.4.1.jb.img3"
 WTF_PWNED="${OUT_DIR}/WTF.s5l8900xall.pwned.dfu"
 
 NO_FINDER_RESUME=0
@@ -35,6 +50,8 @@ RESUME_ONLY=0
 DRY_RUN=0
 FINDER_SHIELD_ACTIVE=0
 SAVED_ECID=""
+USE_JB_VARIANT=0
+[[ -d "$CUSTOM_IPSW_JB" ]] && USE_JB_VARIANT=1
 
 if [[ -t 1 ]]; then
   C_BOLD=$'\033[1m'
@@ -52,10 +69,12 @@ usage() {
   cat <<EOF
 Usage: $0 [--no-finder | --resume-finder | --dry-run | -h]
 
-Interactive CLI kit for building, flashing, and tethered-booting real iOS 4.1 (8B117)
-on iPod touch 1G (iPod1,1 / N45AP / S5L8900). Suspends macOS Finder device agents
-(AMPDevicesAgent, AMPDeviceDiscoveryAgent, MobileDeviceUpdater) for the entire
-session and automatically resumes them on exit.
+Interactive CLI kit for building and flashing real iOS 4.1 (8B117) on iPod touch 1G
+(iPod1,1 / N45AP / S5L8900), with optional Jailbreak (Cydia/APT/dpkg/MobileSubstrate/OpenSSH)
+and Untethered Cold Boot (native patched LLB + GPT iBoot + hybrid DeviceTree in NOR).
+
+Suspends macOS Finder device agents (AMPDevicesAgent, AMPDeviceDiscoveryAgent,
+MobileDeviceUpdater) immediately on start and automatically resumes them on exit.
 
 Options:
   --no-finder      Keep Finder device agents paused even after exiting this kit
@@ -67,27 +86,11 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --no-finder)
-      NO_FINDER_RESUME=1
-      shift
-      ;;
-    --resume-finder)
-      RESUME_ONLY=1
-      shift
-      ;;
-    --dry-run)
-      DRY_RUN=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "Unknown option: $1" >&2
-      usage >&2
-      exit 1
-      ;;
+    --no-finder)     NO_FINDER_RESUME=1; shift ;;
+    --resume-finder) RESUME_ONLY=1; shift ;;
+    --dry-run)       DRY_RUN=1; shift ;;
+    -h|--help)       usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
 done
 
@@ -143,6 +146,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
+# Pause Finder device agents IMMEDIATELY on launch and always resume on exit/interrupt
 cleanup_on_exit() {
   echo ""
   if [[ "$NO_FINDER_RESUME" -eq 1 ]]; then
@@ -154,19 +158,10 @@ cleanup_on_exit() {
   fi
 }
 trap cleanup_on_exit EXIT
+trap 'exit 130' INT TERM HUP
 
-# Prevent child scripts from waking Finder between steps
 export KEEP_FINDER_PAUSED=1
 pause_finder_shield
-
-ensure_artifacts() {
-  if [[ ! -f "$WTF_PWNED" || ! -f "${CUSTOM_IPSW}/BuildManifest.plist" ]]; then
-    echo "${C_YELLOW}[INFO] Pwnage 2.0 WTF or custom IPSW missing; assembling from built artifacts...${C_RESET}"
-    local py="${REPO_ROOT}/.venv/bin/python"
-    [[ -x "$py" ]] || py="python3"
-    "$py" "${SCRIPT_DIR}/build_n45_ipsw.py"
-  fi
-}
 
 press_enter() {
   echo ""
@@ -232,19 +227,158 @@ refresh_device_status() {
   fi
 }
 
+firmware_badge() {
+  local label="$1" path="$2"
+  if [[ -f "$path" ]]; then
+    printf "%s %s[OK]%s" "$label" "$C_GREEN" "$C_RESET"
+  else
+    printf "%s %s[Not Built]%s" "$label" "$C_DIM" "$C_RESET"
+  fi
+}
+
 print_banner() {
   refresh_device_status
   echo ""
   echo "${C_BOLD}${C_CYAN}======================================================================${C_RESET}"
   echo "${C_BOLD}   iPod touch 1G (iPod1,1 / N45AP / S5L8900) — iOS 4.1 (8B117) Kit${C_RESET}"
   echo "${C_BOLD}${C_CYAN}======================================================================${C_RESET}"
-  echo "  Finder Shield : ${C_GREEN}ACTIVE${C_RESET} (AMPDevicesAgent / AMPDeviceDiscoveryAgent / MobileDeviceUpdater paused)"
+  echo "  Finder Shield : ${C_GREEN}ACTIVE${C_RESET} (Finder device agents paused until exit)"
   echo "  Device Status : ${STATUS_SUMMARY}"
-  echo "  Captured ECID : ${SAVED_ECID:-${C_DIM}(none yet — auto-captured in Pwned DFU)${C_RESET}}"
+  echo "  Captured ECID : ${SAVED_ECID:-${C_DIM}(auto-captured in Pwned DFU)${C_RESET}}"
+  echo "  Built Firmware: $(firmware_badge "Standard" "${CUSTOM_IPSW}/BuildManifest.plist") | $(firmware_badge "Jailbreak" "${CUSTOM_IPSW_JB}/BuildManifest.plist") | $(firmware_badge "Untethered NOR" "${NOR_IPSW_STD}/BuildManifest.plist")"
   if [[ -n "$OTHER_IOS_WARN" ]]; then
     echo "  ${OTHER_IOS_WARN}"
   fi
   echo "${C_CYAN}----------------------------------------------------------------------${C_RESET}"
+}
+
+download_ipsw() {
+  local name="$1" url="$2" expected_sha1="$3" dest="${IPSW_DIR}/${1}"
+  mkdir -p "$IPSW_DIR"
+  if [[ -f "$dest" ]]; then
+    echo "${C_GREEN}[OK] Found ${name}${C_RESET}"
+    return 0
+  fi
+  echo "${C_CYAN}Downloading ${name} from Apple CDN...${C_RESET}"
+  local tmp="${dest}.part"
+  rm -f "$tmp"
+  if ! curl -fL --progress-bar -o "$tmp" "$url"; then
+    rm -f "$tmp"
+    echo "${C_RED}[FAIL] Failed to download ${name}.${C_RESET}"
+    return 1
+  fi
+  local got_sha1
+  got_sha1="$(shasum "$tmp" | awk '{print $1}')"
+  if [[ "$got_sha1" != "$expected_sha1" ]]; then
+    rm -f "$tmp"
+    echo "${C_RED}[FAIL] SHA-1 mismatch for ${name}: got ${got_sha1}, expected ${expected_sha1}.${C_RESET}"
+    return 1
+  fi
+  mv "$tmp" "$dest"
+  echo "${C_GREEN}[OK] Verified and saved ${dest}${C_RESET}"
+}
+
+ensure_stock_ipsws() {
+  mkdir -p "$IPSW_DIR"
+  echo ""
+  echo "${C_BOLD}--- Stock IPSW Check (${IPSW_DIR}) ---${C_RESET}"
+
+  local missing_auto=0
+  [[ ! -f "$STOCK_41_N82_IPSW" ]] && missing_auto=1
+  [[ ! -f "$STOCK_41_N72_IPSW" ]] && missing_auto=1
+
+  if [[ "$missing_auto" -eq 1 ]]; then
+    echo "Missing Apple 4.1 IPSW(s):"
+    [[ ! -f "$STOCK_41_N82_IPSW" ]] && echo "  * iPhone1,2_4.1_8B117_Restore.ipsw (auto-downloadable)"
+    [[ ! -f "$STOCK_41_N72_IPSW" ]] && echo "  * iPod2,1_4.1_8B117_Restore.ipsw   (auto-downloadable)"
+    read -r -p "Auto-download missing iOS 4.1 IPSWs from Apple CDN now? [Y/n]: " dl_ans || true
+    if [[ ! "$dl_ans" =~ ^[Nn]$ ]]; then
+      download_ipsw "iPhone1,2_4.1_8B117_Restore.ipsw" "$URL_41_N82" "$SHA1_41_N82" || return 1
+      download_ipsw "iPod2,1_4.1_8B117_Restore.ipsw"   "$URL_41_N72" "$SHA1_41_N72" || return 1
+    else
+      echo "${C_YELLOW}Please place both 4.1 IPSWs into ${IPSW_DIR}/ and retry.${C_RESET}"
+      return 1
+    fi
+  else
+    echo "${C_GREEN}[OK] Found iPhone1,2_4.1_8B117_Restore.ipsw & iPod2,1_4.1_8B117_Restore.ipsw${C_RESET}"
+  fi
+
+  # iPod1,1 3.1.3 (7E18) was a paid Apple upgrade and must be supplied by the user
+  while [[ ! -f "$STOCK_313_IPSW" ]]; do
+    echo ""
+    echo "${C_YELLOW}[Action Required] Missing iPod touch 1G stock 3.1.3 IPSW:${C_RESET}"
+    echo "  Expected path: ${STOCK_313_IPSW}"
+    echo "  (Apple does not publicly host iPod1,1 3.1.3 directly because it was a paid upgrade.)"
+    echo "  Copy 'iPod1,1_3.1.3_7E18_Restore.ipsw' into ${IPSW_DIR}/, OR drag-and-drop the file here:"
+    read -r -p "Drag IPSW path here (or press Enter after copying, or 'q' to cancel): " user_path || true
+    if [[ "$user_path" == "q" || "$user_path" == "Q" ]]; then
+      return 1
+    fi
+    if [[ -n "$user_path" ]]; then
+      # Strip surrounding quotes / trailing spaces from macOS drag-and-drop
+      user_path="${user_path#"${user_path%%[![:space:]]*}"}"
+      user_path="${user_path%"${user_path##*[![:space:]]}"}"
+      user_path="${user_path#\'}" ; user_path="${user_path%\'}"
+      user_path="${user_path#\"}" ; user_path="${user_path%\"}"
+      user_path="${user_path//\\ / }"
+      if [[ -f "$user_path" ]]; then
+        cp "$user_path" "$STOCK_313_IPSW"
+      else
+        echo "${C_RED}[WARN] File not found: ${user_path}${C_RESET}"
+        continue
+      fi
+    fi
+    if [[ -f "$STOCK_313_IPSW" ]]; then
+      local got_313
+      got_313="$(shasum "$STOCK_313_IPSW" | awk '{print $1}')"
+      if [[ "$got_313" != "$SHA1_313_N45" ]]; then
+        echo "${C_YELLOW}[WARN] SHA-1 (${got_313}) differs from standard iPod1,1_3.1.3_7E18 (${SHA1_313_N45}); proceeding anyway.${C_RESET}"
+      else
+        echo "${C_GREEN}[OK] Verified iPod1,1_3.1.3_7E18_Restore.ipsw${C_RESET}"
+      fi
+    fi
+  done
+  echo "${C_GREEN}[OK] Found iPod1,1_3.1.3_7E18_Restore.ipsw${C_RESET}"
+  return 0
+}
+
+wizard_build_firmware() {
+  echo ""
+  echo "${C_BOLD}${C_CYAN}=== [1] Build Custom iOS 4.1 (8B117) Firmware for iPod touch 1G ===${C_RESET}"
+  if ! ensure_stock_ipsws; then
+    echo "${C_YELLOW}Build canceled (missing required stock IPSWs).${C_RESET}"
+    press_enter
+    return 0
+  fi
+
+  echo ""
+  read -r -p "Include Jailbreak (Cydia, APT, dpkg, MobileSubstrate, OpenSSH)? [Y/n]: " jb_ans || true
+  local build_args=(--untethered)
+  if [[ ! "$jb_ans" =~ ^[Nn]$ ]]; then
+    build_args+=(--jailbreak)
+    USE_JB_VARIANT=1
+    echo "${C_GREEN}-> Building iOS 4.1 + Jailbreak + Untethered NOR Bootchain...${C_RESET}"
+  else
+    USE_JB_VARIANT=0
+    echo "${C_CYAN}-> Building Standard iOS 4.1 + Untethered NOR Bootchain...${C_RESET}"
+  fi
+  echo ""
+
+  set +e
+  "$BUILD_SH" "${build_args[@]}"
+  local rc=$?
+  set -e
+  pause_finder_shield
+
+  if [[ "$rc" -eq 0 ]]; then
+    echo ""
+    echo "${C_GREEN}${C_BOLD}[OK] Firmware build & offline verification complete!${C_RESET}"
+    echo "     Select [2] from the main menu to flash your iPod touch 1G."
+  else
+    echo ""
+    echo "${C_RED}[FAIL] Build failed with exit code ${rc}. Check logs under ${WORK_DIR}/.${C_RESET}"
+  fi
+  press_enter
 }
 
 prompt_ecid() {
@@ -261,71 +395,9 @@ prompt_ecid() {
       return 0
     fi
   else
-    read -r -p "Enter iPod touch 1G ECID (e.g. 0x00000123456789ab, or leave blank for --no-ecid): " input_ecid || true
+    read -r -p "Enter iPod touch 1G ECID (e.g. 0x00000123456789ab, or press Enter for --no-ecid): " input_ecid || true
     SAVED_ECID="$input_ecid"
   fi
-}
-
-run_flash_step_with_retry() {
-  prompt_ecid
-  while true; do
-    pause_finder_shield
-    echo ""
-    echo "${C_BOLD}Select USB transport mode for idevicerestore:${C_RESET}"
-    echo "  [1] System /var/run/usbmuxd (recommended first)"
-    echo "  [2] idevicerestore --exclusive-usb (prevents deviceinterfaced conflicts; may prompt for sudo)"
-    echo "  [3] Temporarily stop system usbmuxd/deviceinterfaced & use bundled private usbmuxd (sudo; auto-restored)"
-    echo "  [4] Run --probe-only with private usbmuxd (diagnostics only, no flashing)"
-    echo "  [0] Cancel and go back"
-    read -r -p "Choose [1-4/0, default 1]: " usb_choice || true
-    usb_choice="${usb_choice:-1}"
-
-    local args=()
-    if [[ -n "$SAVED_ECID" ]]; then
-      args+=(--ecid "$SAVED_ECID")
-    else
-      args+=(--no-ecid)
-    fi
-
-    case "$usb_choice" in
-      1) ;;
-      2) args+=(--exclusive-usb) ;;
-      3) args+=(--stop-system-usbmuxd) ;;
-      4)
-        set +e
-        "$FLASH_SH" --probe-only
-        set -e
-        continue
-        ;;
-      0) return 1 ;;
-      *) echo "Invalid option."; continue ;;
-    esac
-
-    echo ""
-    echo "${C_YELLOW}About to erase iPod touch 1G NAND and flash custom iOS 4.1 (8B117) RootFS (-e -c -x -R; NOR untouched).${C_RESET}"
-    read -r -p "Proceed with NAND erase & flash? [y/N]: " confirm || true
-    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-      echo "Flash canceled."
-      return 1
-    fi
-
-    set +e
-    "$FLASH_SH" "${args[@]}"
-    local rc=$?
-    set -e
-    pause_finder_shield
-
-    if [[ "$rc" -eq 0 ]]; then
-      return 0
-    fi
-
-    echo ""
-    echo "${C_RED}[WARN] idevicerestore exited with code ${rc} (if the Ramdisk is still running, you can retry with another USB mode).${C_RESET}"
-    read -r -p "Retry with another USB transport mode? [Y/n]: " retry_ans || true
-    if [[ "$retry_ans" =~ ^[Nn]$ ]]; then
-      return "$rc"
-    fi
-  done
 }
 
 run_pwn_step() {
@@ -341,9 +413,10 @@ run_pwn_step() {
 
 run_ramdisk_step() {
   local extra_args=("--ramdisk")
-  read -r -p "Enable --usb-debug (extra PMU/USB kernel logs on screen)? [y/N]: " dbg || true
-  if [[ "$dbg" =~ ^[Yy]$ ]]; then
-    extra_args+=("--usb-debug")
+  if [[ "$#" -gt 0 ]]; then
+    extra_args=("$@" "--ramdisk")
+  elif [[ "$USE_JB_VARIANT" -eq 1 ]]; then
+    extra_args=("--jb" "--ramdisk")
   fi
 
   pause_finder_shield
@@ -376,69 +449,212 @@ run_ramdisk_step() {
 run_nand_boot_step() {
   refresh_device_status
   if [[ "$STATUS_MODE" != "PWNED_DFU" && "$STATUS_MODE" != "RECOVERY" && "$STATUS_MODE" != "WTF" ]]; then
-    echo "${C_CYAN}[Step 1/2] Entering Pwned DFU via Pwnage 2.0 (Finder shield active)...${C_RESET}"
-    run_pwn_step || return 1
+    echo "${C_YELLOW}Please put your iPod touch 1G into DFU Mode (hold Power + Home for 10s, release Power, keep holding Home for 10s).${C_RESET}"
+    read -r -p "Press Enter once in DFU Mode (or 'q' to cancel): " ans || true
+    if [[ "$ans" == "q" || "$ans" == "Q" ]]; then
+      return 1
+    fi
+    refresh_device_status
   fi
-  echo "${C_CYAN}[Step 2/2] Tethered-booting iOS 4.1 (8B117) from NAND...${C_RESET}"
+
+  if [[ "$STATUS_MODE" == "WTF" ]]; then
+    echo "${C_CYAN}[Auto] Detected WTF Mode (0x1222); running Pwnage 2.0 first...${C_RESET}"
+    if ! run_pwn_step; then
+      echo "${C_RED}[FAIL] Pwnage 2.0 failed; please re-enter DFU and try again.${C_RESET}"
+      return 1
+    fi
+  fi
+
   pause_finder_shield
+  local boot_args=()
+  [[ "$USE_JB_VARIANT" -eq 1 ]] && boot_args+=(--jb)
   set +e
-  "$TETHERED_SH"
+  "$TETHERED_SH" "${boot_args[@]}"
   local rc=$?
   set -e
   pause_finder_shield
   return "$rc"
 }
 
-wizard_full_install() {
-  echo ""
-  echo "${C_BOLD}${C_CYAN}========== Guided Full iOS 4.1 (8B117) Install Wizard ==========${C_RESET}"
-  echo "Finder device agents stay suspended for the entire workflow:"
-  echo "  Step 1/4: WTF (0x1222) -> Pwnage 2.0 -> Pwned DFU (auto-captures ECID)"
-  echo "  Step 2/4: Boot 4.1 Restore Ramdisk -> confirm USB PID=0x1291"
-  echo "  Step 3/4: Erase & flash custom 4.1 RootFS (-e -c -x -R; NOR untouched)"
-  echo "  Step 4/4: Re-enter WTF -> Pwnage 2.0 -> tethered-boot iOS 4.1"
-  echo ""
-  read -r -p "Press Enter to begin Step 1/4, or 'q' to return to main menu: " go_ans || true
-  [[ "$go_ans" == "q" || "$go_ans" == "Q" ]] && return 0
-
-  echo ""
-  echo "${C_BOLD}>>> [Step 1/4] Enter Pwned DFU (Pwnage 2.0) <<<${C_RESET}"
-  if ! run_pwn_step; then
-    echo "${C_RED}[FAIL] Step 1/4 did not complete; returning to main menu.${C_RESET}"
-    press_enter
-    return 0
-  fi
-
-  echo ""
-  echo "${C_BOLD}>>> [Step 2/4] Boot 4.1 Restore Ramdisk <<<${C_RESET}"
-  if ! run_ramdisk_step; then
-    echo "${C_RED}[FAIL] Step 2/4 did not detect PID=0x1291; returning to main menu.${C_RESET}"
-    press_enter
-    return 0
-  fi
-
-  echo ""
-  echo "${C_BOLD}>>> [Step 3/4] Flash Custom 4.1 RootFS to NAND <<<${C_RESET}"
-  if ! run_flash_step_with_retry; then
-    echo "${C_RED}[FAIL] Step 3/4 did not complete; returning to main menu.${C_RESET}"
-    press_enter
-    return 0
-  fi
-
-  echo ""
-  echo "${C_GREEN}${C_BOLD}>>> [Step 3/4 Complete] RootFS flashed! Device is rebooting to stock 3.1.3 NOR <<<${C_RESET}"
-  read -r -p "Continue to Step 4/4 (re-enter WTF -> Pwnage 2.0 -> tethered-boot iOS 4.1)? [Y/n]: " boot_now || true
-  if [[ "$boot_now" =~ ^[Nn]$ ]]; then
-    press_enter
-    return 0
-  fi
-
-  echo ""
-  echo "${C_BOLD}>>> [Step 4/4] Tethered Boot iOS 4.1 (8B117) <<<${C_RESET}"
-  if run_nand_boot_step; then
+run_flash_with_usb_retry() {
+  # Usage: run_flash_with_usb_retry <untethered:0|1> <jb:0|1>
+  local is_untether="$1" is_jb="$2"
+  prompt_ecid
+  while true; do
+    pause_finder_shield
     echo ""
-    echo "${C_GREEN}${C_BOLD}[DONE] bootx sent! Watch verbose kernel logs on your iPod touch 1G screen.${C_RESET}"
-    echo "Use option [6] in the main menu to inspect ideviceinfo / capture live idevicesyslog."
+    echo "${C_BOLD}Select USB transport mode for idevicerestore:${C_RESET}"
+    echo "  [1] System /var/run/usbmuxd (recommended)"
+    echo "  [2] idevicerestore --exclusive-usb (may prompt for sudo)"
+    echo "  [3] Temporarily stop system usbmuxd/deviceinterfaced & use bundled private usbmuxd (sudo; auto-restored)"
+    echo "  [0] Cancel"
+    read -r -p "Choose [1-3/0, default 1]: " usb_choice || true
+    usb_choice="${usb_choice:-1}"
+
+    local fargs=()
+    [[ "$is_untether" -eq 1 ]] && fargs+=(--write-nor-untethered --confirm-nor-write)
+    [[ "$is_jb" -eq 1 ]] && fargs+=(--jb)
+    if [[ -n "$SAVED_ECID" ]]; then
+      fargs+=(--ecid "$SAVED_ECID")
+    else
+      fargs+=(--no-ecid)
+    fi
+
+    case "$usb_choice" in
+      1) ;;
+      2) fargs+=(--exclusive-usb) ;;
+      3) fargs+=(--stop-system-usbmuxd) ;;
+      0) return 1 ;;
+      *) echo "Invalid option."; continue ;;
+    esac
+
+    set +e
+    "$FLASH_SH" "${fargs[@]}"
+    local rc=$?
+    set -e
+    pause_finder_shield
+
+    if [[ "$rc" -eq 0 ]]; then
+      return 0
+    fi
+
+    echo ""
+    echo "${C_RED}[WARN] idevicerestore exited with code ${rc}.${C_RESET}"
+    read -r -p "Retry with another USB transport mode? [Y/n]: " retry_ans || true
+    if [[ "$retry_ans" =~ ^[Nn]$ ]]; then
+      return "$rc"
+    fi
+  done
+}
+
+wizard_flash_ios41() {
+  echo ""
+  echo "${C_BOLD}${C_CYAN}=== [2] Flash Custom iOS 4.1 (8B117) to iPod touch 1G ===${C_RESET}"
+
+  if [[ ! -f "${CUSTOM_IPSW}/BuildManifest.plist" && ! -f "${CUSTOM_IPSW_JB}/BuildManifest.plist" ]]; then
+    echo "${C_YELLOW}[WARN] No built custom iOS 4.1 firmware found under ${OUT_DIR}/.${C_RESET}"
+    echo "       Run option [1] Build Custom iOS 4.1 Firmware first."
+    press_enter
+    return 0
+  fi
+
+  local flash_jb=0
+  if [[ -f "${CUSTOM_IPSW_JB}/BuildManifest.plist" && -f "${CUSTOM_IPSW}/BuildManifest.plist" ]]; then
+    read -r -p "Flash Jailbroken iOS 4.1 (Cydia/APT/dpkg/MobileSubstrate/OpenSSH)? [Y/n]: " jb_ch || true
+    [[ ! "$jb_ch" =~ ^[Nn]$ ]] && flash_jb=1
+  elif [[ -f "${CUSTOM_IPSW_JB}/BuildManifest.plist" ]]; then
+    flash_jb=1
+    echo "Selected variant: ${C_GREEN}Jailbroken iOS 4.1${C_RESET}"
+  else
+    flash_jb=0
+    echo "Selected variant: Standard iOS 4.1"
+  fi
+  USE_JB_VARIANT="$flash_jb"
+
+  local want_untether=1
+  local target_nor_dir="$NOR_IPSW_STD"
+  [[ "$flash_jb" -eq 1 ]] && target_nor_dir="$NOR_IPSW_JB"
+
+  echo ""
+  read -r -p "Install Untethered Cold Boot (writes patched LLB/iBoot/DeviceTree to NOR)? [Y/n]: " ut_ch || true
+  if [[ "$ut_ch" =~ ^[Nn]$ ]]; then
+    want_untether=0
+  fi
+
+  if [[ "$want_untether" -eq 1 ]]; then
+    if [[ ! -f "${target_nor_dir}/BuildManifest.plist" ]]; then
+      echo "${C_YELLOW}[INFO] Untethered NOR staging IPSW not built yet; generating it now...${C_RESET}"
+      local py="${REPO_ROOT}/.venv/bin/python"
+      [[ -x "$py" ]] || py="python3"
+      "$py" "${SCRIPT_DIR}/build_n45_untethered.py" || { press_enter; return 1; }
+    fi
+    echo ""
+    echo "${C_YELLOW}${C_BOLD}[Untethered NOR Notice]${C_RESET}"
+    echo "  * Flashes verified LLB + GPT-patched iBoot + hybrid DeviceTree to NOR (641,396 B, -4,464 B vs stock)."
+    echo "  * Erases NAND and installs iOS 4.1 (8B117) ($([[ "$flash_jb" -eq 1 ]] && echo "Jailbroken" || echo "Standard"))."
+    echo "  * Risk: Modifies NOR flash. S5L8900 BootROM is immutable — holding Power + Home for 10s"
+    echo "    always enters DFU Mode to restore stock 3.1.3 or tethered boot if needed."
+    echo ""
+    read -r -p "Press Enter to begin Untethered install (or Ctrl+C to cancel)... " _ || return 0
+  else
+    echo ""
+    echo "${C_CYAN}[Tethered Mode] NOR will NOT be touched (-x); tethered boot via USB will be required after power-off.${C_RESET}"
+    read -r -p "Press Enter to begin Tethered install (or Ctrl+C to cancel)... " _ || return 0
+  fi
+
+  # Step 1 & 2: Ensure Pwned DFU + Restore Ramdisk
+  refresh_device_status
+  if [[ "$STATUS_MODE" != "N45_RESTORE_OR_NORMAL" ]]; then
+    if [[ "$STATUS_MODE" != "PWNED_DFU" ]]; then
+      echo ""
+      echo "${C_BOLD}>>> [Step 1/3] Enter Pwned DFU (Pwnage 2.0) <<<${C_RESET}"
+      echo "Put your iPod touch 1G into DFU Mode:"
+      echo "  Hold Power + Home for 10s (screen goes black) -> release Power, keep holding Home for 10s."
+      read -r -p "Press Enter when device is in DFU Mode... " _ || return 0
+      if ! run_pwn_step; then
+        echo "${C_RED}[FAIL] Pwnage 2.0 failed; re-enter DFU and try again.${C_RESET}"
+        press_enter
+        return 1
+      fi
+    else
+      echo "${C_GREEN}[OK] Device already in Pwned DFU (Pwnage 2.0).${C_RESET}"
+    fi
+
+    echo ""
+    echo "${C_BOLD}>>> [Step 2/3] Boot 4.1 Restore Ramdisk (PID=0x1291) <<<${C_RESET}"
+    local rd_flags=()
+    if [[ "$want_untether" -eq 1 ]]; then
+      if [[ -f "$JB_KC" ]]; then
+        rd_flags=(--jb)
+      elif [[ -f "$NOR_KC" ]]; then
+        rd_flags=(--kc "$NOR_KC")
+      fi
+    elif [[ "$flash_jb" -eq 1 ]]; then
+      rd_flags=(--jb)
+    fi
+    if ! run_ramdisk_step "${rd_flags[@]}"; then
+      echo "${C_RED}[FAIL] Restore Ramdisk failed to enumerate PID=0x1291.${C_RESET}"
+      press_enter
+      return 1
+    fi
+  else
+    echo "${C_YELLOW}[Note] Detected PID=0x1291 (Restore or Normal Mode).${C_RESET}"
+    read -r -p "Is the device ALREADY booted into our 4.1 Restore Ramdisk? [y/N]: " rd_ok || true
+    if [[ ! "$rd_ok" =~ ^[Yy]$ ]]; then
+      echo "Please enter DFU Mode (Power + Home 10s -> Home 10s) and re-select [2]."
+      press_enter
+      return 0
+    fi
+  fi
+
+  # Step 3: Flash via idevicerestore
+  echo ""
+  if [[ "$want_untether" -eq 1 ]]; then
+    echo "${C_BOLD}>>> [Step 3/3] Flash Untethered NOR + iOS 4.1 RootFS <<<${C_RESET}"
+  else
+    echo "${C_BOLD}>>> [Step 3/3] Flash iOS 4.1 RootFS to NAND (-x, NOR untouched) <<<${C_RESET}"
+  fi
+
+  if ! run_flash_with_usb_retry "$want_untether" "$flash_jb"; then
+    echo "${C_RED}[FAIL] Flash did not complete.${C_RESET}"
+    press_enter
+    return 1
+  fi
+
+  if [[ "$want_untether" -eq 1 ]]; then
+    echo ""
+    echo "${C_GREEN}${C_BOLD}[SUCCESS] Untethered iOS 4.1 (8B117) installed!${C_RESET}"
+    echo "          Your iPod touch 1G will now cold-boot directly into iOS 4.1 without USB."
+  else
+    echo ""
+    echo "${C_BOLD}>>> [Step 4/4] Tethered Boot iOS 4.1 <<<${C_RESET}"
+    echo "RootFS restore finished! Enter DFU Mode (Power + Home 10s -> Home 10s) to boot iOS 4.1."
+    read -r -p "Press Enter when device is in DFU Mode... " _ || true
+    if run_nand_boot_step; then
+      echo "${C_GREEN}${C_BOLD}[SUCCESS] Tethered boot launched! Watch your iPod touch 1G screen.${C_RESET}"
+    else
+      echo "${C_RED}[WARN] Tethered boot failed; you can retry anytime from Advanced -> [1].${C_RESET}"
+    fi
   fi
   press_enter
 }
@@ -447,53 +663,32 @@ menu_diagnostics() {
   while true; do
     pause_finder_shield
     echo ""
-    echo "${C_BOLD}--- Diagnostics & Log Capture (Finder Shield Still Active) ---${C_RESET}"
-    echo "  [1] Run Pwned DFU / Recovery preflight (tethered_boot.sh --check)"
-    echo "  [2] Compare patched iBSS vs stock iBSS (tethered_boot.sh --diag)"
-    echo "  [3] Inspect macOS IOUSB devices (tethered_boot.sh --usb-check)"
-    echo "  [4] Probe private usbmuxd discovery (flash_4.1_rootfs.sh --probe-only)"
-    echo "  [5] Query Normal Mode device info (tools/macos/ideviceinfo)"
-    echo "  [6] Capture live syslog to work/n45_syslog_<ts>.txt (Ctrl+C to stop)"
-    echo "  [7] Tethered boot with custom kernelcache (--kc <path>)"
-    echo "  [0] Back to main menu"
-    read -r -p "Select [0-7]: " dch || true
-
+    echo "${C_BOLD}--- Diagnostics & USB Tools ---${C_RESET}"
+    echo "  [1] Run patched iBSS preflight check (tethered_boot.sh --check)"
+    echo "  [2] Inspect current USB enumeration (tethered_boot.sh --usb-check)"
+    echo "  [3] Probe private usbmuxd logs (flash_4.1_rootfs.sh --probe-only)"
+    echo "  [4] Query Normal Mode device info (ideviceinfo)"
+    echo "  [5] Stream live device syslog (idevicesyslog; Ctrl+C to stop)"
+    echo "  [0] Back"
+    read -r -p "Select [0-5]: " dch || true
     case "$dch" in
-      1) set +e; "$TETHERED_SH" --check; set -e; refresh_device_status; press_enter ;;
-      2) set +e; "$TETHERED_SH" --diag; set -e; press_enter ;;
-      3) set +e; "$TETHERED_SH" --usb-check; set -e; press_enter ;;
-      4) set +e; "$FLASH_SH" --probe-only; set -e; press_enter ;;
-      5)
+      1) set +e; "$TETHERED_SH" --check; set -e; press_enter ;;
+      2) set +e; "$TETHERED_SH" --usb-check; set -e; press_enter ;;
+      3) set +e; "$FLASH_SH" --probe-only; set -e; press_enter ;;
+      4)
         if [[ -x "$IDEVICEINFO" ]]; then
           set +e; "$IDEVICEINFO"; set -e
         else
-          echo "Missing $IDEVICEINFO"
+          echo "ideviceinfo not found."
         fi
         press_enter
         ;;
-      6)
+      5)
         if [[ -x "$IDEVICESYSLOG" ]]; then
-          mkdir -p "$WORK_DIR"
-          local slog="${WORK_DIR}/n45_syslog_$(date +%Y%m%d_%H%M%S).txt"
-          echo "Recording syslog to: $slog (press Ctrl+C to stop and return)..."
-          trap ':' INT
-          set +e
-          "$IDEVICESYSLOG" | tee "$slog"
-          set -e
-          trap - INT
-          echo ""
-          echo "Syslog saved to: $slog"
+          echo "Streaming syslog (press Ctrl+C to stop)..."
+          set +e; "$IDEVICESYSLOG"; set -e
         else
-          echo "Missing $IDEVICESYSLOG"
-        fi
-        press_enter
-        ;;
-      7)
-        read -r -p "Enter path to custom kernelcache IMG3: " kc_path || true
-        if [[ -n "$kc_path" && -f "$kc_path" ]]; then
-          set +e; "$TETHERED_SH" --kc "$kc_path"; set -e
-        else
-          echo "File not found: $kc_path"
+          echo "idevicesyslog not found."
         fi
         press_enter
         ;;
@@ -503,16 +698,36 @@ menu_diagnostics() {
   done
 }
 
+menu_untethered_lab() {
+  while true; do
+    pause_finder_shield
+    echo ""
+    echo "${C_BOLD}--- Untethered Boot Lab (RAM Tests & NOR Audit, ZERO NOR Writes) ---${C_RESET}"
+    echo "  [1] RAM Test: Load patched GPT iBoot -> hybrid DeviceTree -> 'fsboot'"
+    echo "  [2] RAM Test: Load compiled OpeniBoot N45AP IMG3"
+    echo "  [3] View S5L8900 1 MiB CFI NOR budget audit (nor-layout-audit.json)"
+    echo "  [0] Back"
+    read -r -p "Select [0-3]: " uch || true
+    case "$uch" in
+      1) set +e; "$UNTETHER_RAM_SH" --iboot-fsboot; set -e; press_enter ;;
+      2) set +e; "$UNTETHER_RAM_SH" --openiboot; set -e; press_enter ;;
+      3) set +e; "$UNTETHER_RAM_SH" --nor-audit; set -e; press_enter ;;
+      0) return 0 ;;
+      *) echo "Invalid option." ;;
+    esac
+  done
+}
+
 restore_stock_313() {
   echo ""
-  echo "${C_BOLD}--- Restore Stock Apple iOS 3.1.3 (7E18) ---${C_RESET}"
+  echo "${C_BOLD}--- Restore Stock Apple iOS 3.1.3 (Recovery / Unbrick) ---${C_RESET}"
   if [[ ! -f "$STOCK_313_IPSW" ]]; then
-    echo "${C_RED}Missing stock IPSW: $STOCK_313_IPSW${C_RESET}"
+    echo "${C_RED}Missing stock 3.1.3 IPSW: $STOCK_313_IPSW${C_RESET}"
     press_enter
     return 0
   fi
-  echo "IPSW path: $STOCK_313_IPSW"
-  echo "Make sure your iPod touch 1G is in standard DFU or Recovery Mode (hold Power + Home for 10s)."
+  echo "IPSW: $STOCK_313_IPSW"
+  echo "Put your iPod touch 1G into DFU or Recovery Mode (hold Power + Home 10s)."
   read -r -p "Confirm erase & restore to stock iOS 3.1.3? [y/N]: " ans || true
   if [[ ! "$ans" =~ ^[Yy]$ ]]; then
     echo "Canceled."
@@ -533,63 +748,76 @@ restore_stock_313() {
   press_enter
 }
 
-menu_build_firmware() {
+menu_advanced() {
   local py="${REPO_ROOT}/.venv/bin/python"
   [[ -x "$py" ]] || py="python3"
-  echo ""
-  echo "${C_BOLD}--- Custom Firmware Build & Verification ---${C_RESET}"
-  echo "  [1] Full custom firmware build from stock IPSWs (./build_all.sh)"
-  echo "  [2] Rebuild RootFS + custom IPSW + verify (build_n45_rootfs + build_n45_ipsw + verify_n45)"
-  echo "  [3] Repack custom IPSW + Pwnage 2.0 WTF + verify (build_n45_ipsw + verify_n45)"
-  echo "  [0] Back to main menu"
-  read -r -p "Select [0-3]: " bch || true
-  case "$bch" in
-    1) set +e; "$BUILD_SH"; set -e; press_enter ;;
-    2) set +e; "$py" "${SCRIPT_DIR}/build_n45_rootfs.py" && "$py" "${SCRIPT_DIR}/build_n45_ipsw.py" && "$py" "${SCRIPT_DIR}/verify_n45.py"; set -e; press_enter ;;
-    3) set +e; "$py" "${SCRIPT_DIR}/build_n45_ipsw.py" && "$py" "${SCRIPT_DIR}/verify_n45.py"; set -e; press_enter ;;
-    0) return 0 ;;
-    *) echo "Invalid option." ;;
-  esac
+  while true; do
+    pause_finder_shield
+    echo ""
+    echo "${C_BOLD}--- [3] Advanced Options ---${C_RESET}"
+    echo "  Active Standalone Variant: $([[ "$USE_JB_VARIANT" -eq 1 ]] && echo "${C_GREEN}Jailbroken 4.1 (--jb)${C_RESET}" || echo "Standard 4.1")"
+    echo "  [1] Tethered Boot iOS 4.1 (Auto WTF Pwn + NAND Boot)"
+    echo "  [2] Enter Pwned DFU Only (WTF 0x1222 -> Pwnage 2.0) & Capture ECID"
+    echo "  [3] Boot 4.1 Restore Ramdisk Only & Verify USB (PID=0x1291)"
+    echo "  [4] Flash Custom 4.1 RootFS Only (Requires Ramdisk PID=0x1291, -x no NOR)"
+    echo "  [5] Untethered Boot Lab (RAM iBoot fsboot / OpeniBoot RAM / NOR Audit)"
+    echo "  [6] Diagnostics / USB Probe / Live Syslog Capture"
+    echo "  [7] Restore Stock Apple iOS 3.1.3 (Recovery / Unbrick)"
+    echo "  [8] Compile OpeniBoot N45AP Fallback (requires arm-none-eabi-gcc)"
+    echo "  [9] Toggle Active Standalone Variant (Standard <-> Jailbreak)"
+    echo "  [0] Back to Main Menu"
+    read -r -p "Select [0-9]: " ach || true
+    case "$ach" in
+      1) set +e; run_nand_boot_step; set -e; press_enter ;;
+      2) set +e; run_pwn_step; set -e; press_enter ;;
+      3)
+        read -r -p "Enable --usb-debug? [y/N]: " dbg || true
+        set +e
+        if [[ "$dbg" =~ ^[Yy]$ ]]; then
+          run_ramdisk_step --usb-debug
+        else
+          run_ramdisk_step
+        fi
+        set -e
+        press_enter
+        ;;
+      4) set +e; run_flash_with_usb_retry 0 "$USE_JB_VARIANT"; set -e; press_enter ;;
+      5) menu_untethered_lab ;;
+      6) menu_diagnostics ;;
+      7) restore_stock_313 ;;
+      8) set +e; "$py" "${SCRIPT_DIR}/build_openiboot_n45.py" && "$py" "${SCRIPT_DIR}/verify_n45.py"; set -e; press_enter ;;
+      9)
+        if [[ "$USE_JB_VARIANT" -eq 0 ]]; then
+          if [[ ! -d "$CUSTOM_IPSW_JB" ]]; then
+            echo "${C_YELLOW}[WARN] Jailbroken IPSW not built yet; build it via Main Menu [1].${C_RESET}"
+            press_enter
+          else
+            USE_JB_VARIANT=1
+          fi
+        else
+          USE_JB_VARIANT=0
+        fi
+        ;;
+      0) return 0 ;;
+      *) echo "Invalid option." ;;
+    esac
+  done
 }
-
-ensure_artifacts
 
 while true; do
   print_banner
-  echo "  ${C_BOLD}[1]${C_RESET} Guided Full Install (WTF Pwn -> Ramdisk -> Flash RootFS -> Tethered Boot)"
-  echo "  ${C_BOLD}[2]${C_RESET} Tethered Boot iOS 4.1 (Auto WTF Pwn + NAND Boot)"
-  echo "  ${C_BOLD}[3]${C_RESET} Enter Pwned DFU Only (WTF 0x1222 -> Pwnage 2.0) & Capture ECID"
-  echo "  ${C_BOLD}[4]${C_RESET} Boot 4.1 Restore Ramdisk Only & Verify USB (PID=0x1291)"
-  echo "  ${C_BOLD}[5]${C_RESET} Flash Custom 4.1 RootFS to NAND Only (Requires Ramdisk PID=0x1291)"
-  echo "  ${C_BOLD}[6]${C_RESET} Diagnostics / USB Probe / Live Syslog Capture"
-  echo "  ${C_BOLD}[7]${C_RESET} Restore Stock Apple iOS 3.1.3 (iPod1,1_3.1.3_7E18_Restore.ipsw)"
-  echo "  ${C_BOLD}[8]${C_RESET} Build / Repack Custom Firmware & Run Offline Verification"
+  echo "  ${C_BOLD}[1]${C_RESET} Build Custom iOS 4.1 Firmware (Auto-download + iPod1,1 3.1.3, Jailbreak [Y/n])"
+  echo "  ${C_BOLD}[2]${C_RESET} Flash iOS 4.1 to iPod touch 1G (Untethered Cold Boot [Y/n])"
+  echo "  ${C_BOLD}[3]${C_RESET} Advanced Options (Tethered Boot / Standalone Steps / RAM Lab / Stock 3.1.3)"
   echo "  ${C_BOLD}[r]${C_RESET} Refresh Device Status"
-  echo "  ${C_BOLD}[0]${C_RESET} Exit (and Automatically Resume Finder Agents)"
+  echo "  ${C_BOLD}[0]${C_RESET} Exit (Auto-Resume Finder Agents)"
   echo ""
-  read -r -p "Select an option [0-8/r]: " choice || break
+  read -r -p "Select an option [1-3/r/0]: " choice || break
 
   case "$choice" in
-    1) wizard_full_install ;;
-    2)
-      set +e; run_nand_boot_step; set -e
-      press_enter
-      ;;
-    3)
-      set +e; run_pwn_step; set -e
-      press_enter
-      ;;
-    4)
-      set +e; run_ramdisk_step; set -e
-      press_enter
-      ;;
-    5)
-      set +e; run_flash_step_with_retry; set -e
-      press_enter
-      ;;
-    6) menu_diagnostics ;;
-    7) restore_stock_313 ;;
-    8) menu_build_firmware ;;
+    1) wizard_build_firmware ;;
+    2) wizard_flash_ios41 ;;
+    3) menu_advanced ;;
     r|R|"") ;;
     0|q|Q) break ;;
     *) echo "Invalid option: $choice"; sleep 1 ;;

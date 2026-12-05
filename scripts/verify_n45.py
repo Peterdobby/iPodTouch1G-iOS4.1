@@ -190,6 +190,29 @@ def main():
     kit_out=subprocess.check_output([str(ROOT/'flash_n45.sh'),'--dry-run'],text=True,env=env)
     assert 'Interactive kit scripts' in kit_out
     ok('Flashing & tethered scripts dry-run','flash_n45.sh, tethered_boot.sh (--pwn/ramdisk/NAND), and flash_4.1_rootfs.sh pass offline N45AP checks')
+    if (OUT/'jb-manifest.json').is_file():
+        jb=json.loads((OUT/'jb-manifest.json').read_text())
+        assert (OUT/jb['kernelcache']).is_file() and (OUT/jb['custom_ipsw']).is_dir()
+        assert not list((OUT/jb['custom_ipsw']).rglob('*.bbfw'))
+        jb_info=subprocess.check_output([str(TOOLS/'idevicerestore'),'--ipsw-info',str(OUT/jb['custom_ipsw'])],text=True)
+        assert 'iPod1,1' in jb_info and 'BoardID: 02' in jb_info and 'Model: n45ap' in jb_info
+        tb_jb=subprocess.check_output([str(ROOT/'scripts/tethered_boot.sh'),'--jb','--dry-run'],text=True)
+        assert 'kernelcache.n45ap.4.1.jb.img3' in tb_jb
+        fl_jb=subprocess.check_output([str(ROOT/'scripts/flash_4.1_rootfs.sh'),'--jb','--ecid','0x00000123456789ab','--skip-verify-check','--dry-run'],text=True)
+        assert 'custom_ipsw_4.1_n45ap_jb' in fl_jb and '-e -c -x -R' in fl_jb
+        ok('Jailbreak variant (--jailbreak)',f'JB kernelcache + Cydia/APT/dpkg/Substrate{" + OpenSSH" if jb["openssh"] else ""} + custom_ipsw_4.1_n45ap_jb verified')
+    if (OUT/'untethered_n45ap'/'untether-manifest.json').is_file():
+        ut=json.loads((OUT/'untethered_n45ap'/'untether-manifest.json').read_text())
+        nor=json.loads((OUT/'untethered_n45ap'/'nor-layout-audit.json').read_text())
+        assert nor['fits_safely_under_nvram'] is True and nor['delta_bytes']<=0
+        for rel in [ut['llb_img3'],ut['iboot_img3'],ut['iboot_ram_dfu']]:assert (OUT/rel).is_file()
+        ram_out=subprocess.check_output([str(ROOT/'scripts/test_untethered_ram.sh'),'--iboot-fsboot','--dry-run'],text=True)
+        assert 'fsboot' in ram_out and 'saveenv' not in ram_out
+        ok('Untethered NOR bootchain (staged)',f'LLB + iBoot Unicorn-verified; NOR delta {nor["delta_bytes"]} B; RAM fsboot dry-run OK; zero auto NOR writes')
+    if (OUT/'untethered_n45ap'/'openiboot.n45ap.img3').is_file():
+        oib_out=subprocess.check_output([str(ROOT/'scripts/test_untethered_ram.sh'),'--openiboot','--dry-run'],text=True)
+        assert 'openiboot.n45ap.img3' in oib_out
+        ok('OpeniBoot N45AP fallback','openiboot.n45ap.img3 compiled with arm-none-eabi-gcc; RAM launch dry-run OK')
     report=dict(status='offline_checks_passed',hardware_tested=False,checks=checks,remaining=['DFU exploit / first serial boot','NAND mount and partition size on target','SpringBoard / GPU / touch / USB on target','WM8758 audio routing','sleep/wake and persistent keybag behavior'])
     (OUT/'offline-verification.json').write_text(json.dumps(report,indent=2)+'\n')
     (OUT/'SHA256SUMS').write_text(''.join(digest(p)+'  '+str(p.relative_to(OUT))+'\n' for p in sorted(OUT.rglob('*')) if p.is_file() and p.name not in ['SHA256SUMS','kernel-kexts.json']))

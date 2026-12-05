@@ -26,6 +26,10 @@ WORK_DIR="${WORK_DIR:-${REPO_ROOT}/work}"
 TOOLS_DIR="${TOOLS_DIR:-${REPO_ROOT}/tools/macos}"
 
 CUSTOM_IPSW="${CUSTOM_IPSW:-${OUT_DIR}/custom_ipsw_4.1_n45ap}"
+CUSTOM_IPSW_OVERRIDE=0
+USE_JB=0
+WRITE_NOR_UNTETHERED=0
+CONFIRM_NOR_WRITE=0
 IDEVICERESTORE=""
 USBMUXD=""
 
@@ -53,6 +57,10 @@ Options:
   --ecid <ECID>           Target device ECID from 'tethered_boot.sh --check' / 'irecovery -q'
   --no-ecid               Omit -i <ECID> when invoking idevicerestore
   --ipsw <DIR>            Override custom IPSW directory (default: out/custom_ipsw_4.1_n45ap)
+  --jb, --jailbreak       Target jailbroken custom IPSW (out/custom_ipsw_4.1_n45ap_jb)
+  --write-nor-untethered  Flash staged untethered NOR (LLB + GPT iBoot + hybrid DeviceTree)
+                          AND RootFS (omits -x). MUST ALSO pass --confirm-nor-write.
+  --confirm-nor-write     Explicit confirmation required together with --write-nor-untethered
   --system-usbmuxd        Use macOS system /var/run/usbmuxd (default)
   --exclusive-usb         Pass idevicerestore --exclusive-usb (prevents deviceinterfaced conflicts)
   --private-usbmuxd       Spawn bundled tools/macos/usbmuxd on a private Unix socket
@@ -99,7 +107,20 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       CUSTOM_IPSW="$2"
+      CUSTOM_IPSW_OVERRIDE=1
       shift 2
+      ;;
+    --jb|--jailbreak)
+      USE_JB=1
+      shift
+      ;;
+    --write-nor-untethered)
+      WRITE_NOR_UNTETHERED=1
+      shift
+      ;;
+    --confirm-nor-write)
+      CONFIRM_NOR_WRITE=1
+      shift
       ;;
     --probe-only)
       PROBE_ONLY=1
@@ -159,6 +180,22 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$WRITE_NOR_UNTETHERED" -eq 1 ]]; then
+  if [[ "$CONFIRM_NOR_WRITE" -ne 1 ]]; then
+    echo "SAFETY ABORT: --write-nor-untethered requires explicit --confirm-nor-write confirmation." >&2
+    exit 1
+  fi
+  if [[ "$CUSTOM_IPSW_OVERRIDE" -eq 0 ]]; then
+    if [[ "$USE_JB" -eq 1 ]]; then
+      CUSTOM_IPSW="${OUT_DIR}/untethered_n45ap/custom_ipsw_4.1_n45ap_jb_nor_staging"
+    else
+      CUSTOM_IPSW="${OUT_DIR}/untethered_n45ap/custom_ipsw_4.1_n45ap_nor_staging"
+    fi
+  fi
+elif [[ "$USE_JB" -eq 1 && "$CUSTOM_IPSW_OVERRIDE" -eq 0 ]]; then
+  CUSTOM_IPSW="${OUT_DIR}/custom_ipsw_4.1_n45ap_jb"
+fi
 
 if [[ "$EXPLICIT_SYSTEM" -eq 1 && "$EXPLICIT_PRIVATE" -eq 1 ]]; then
   echo "Error: --system-usbmuxd cannot be combined with --private-usbmuxd, --stop-system-usbmuxd, --root-usbmuxd, or --probe-only." >&2
@@ -234,7 +271,40 @@ if [[ "$IPSW_INFO" != *"Product Version: 4.1"* || "$IPSW_INFO" != *"Build: 8B117
   exit 1
 fi
 
-RESTORE_ARGS=(-e -c -x -R -d -d -d -y)
+if [[ "$WRITE_NOR_UNTETHERED" -eq 1 ]]; then
+  NOR_AUDIT="${OUT_DIR}/untethered_n45ap/nor-layout-audit.json"
+  if [[ ! -f "$NOR_AUDIT" ]] || ! grep -q '"fits_safely_under_nvram": true' "$NOR_AUDIT"; then
+    echo "SAFETY ABORT: NOR layout audit missing or did not pass ($NOR_AUDIT)." >&2
+    echo "Run '.venv/bin/python scripts/build_n45_untethered.py' first." >&2
+    exit 1
+  fi
+  # Verify NOR iBoot inside staged IPSW has auto-boot=true intact (NOT RAM NOP) and Thumb-1 GPT hook
+  python3 - "$CUSTOM_IPSW" <<'PY'
+import struct, sys
+from pathlib import Path
+flash = Path(sys.argv[1]) / "Firmware/all_flash/all_flash.n45ap.production"
+for req in ("LLB.n45ap.RELEASE.img3", "iBoot.n45ap.RELEASE.img3", "DeviceTree.n45ap.img3", "manifest"):
+    assert (flash / req).is_file(), f"Missing staged NOR file: {flash / req}"
+ib_img3 = (flash / "iBoot.n45ap.RELEASE.img3").read_bytes()
+pos, ib = 20, None
+while pos + 12 <= len(ib_img3):
+    t, tot, dlen = struct.unpack_from("<4sII", ib_img3, pos)
+    if t == b"ATAD":
+        ib = ib_img3[pos+12:pos+12+dlen]
+        break
+    pos += tot
+assert ib and len(ib) == 159744, "Unexpected NOR iBoot DATA length"
+assert ib[0x0CB4:0x0CB6] == bytes.fromhex("00d1"), "SAFETY ABORT: NOR iBoot auto-boot branch is NOPed!"
+assert ib[0x1975C:0x1975E] == bytes.fromhex("0020"), "SAFETY ABORT: NOR iBoot missing RSA bypass!"
+assert ib[0x10BF6:0x10BFC] == bytes.fromhex("002408949ce0"), "SAFETY ABORT: NOR iBoot missing IMG3 sig bypass!"
+assert ib[0x1B488:0x1B48C] != bytes.fromhex("fff75aff"), "SAFETY ABORT: NOR iBoot missing GPT partition hook!"
+assert any(b != 0 for b in ib[0x25B00:0x25E00]), "SAFETY ABORT: NOR iBoot missing GPT hook payload!"
+print("[OK] Pre-flash NOR audit passed: LLB + auto-boot GPT iBoot + hybrid DeviceTree verified (< 0xFC000 NVRAM).")
+PY
+  RESTORE_ARGS=(-e -c -R -d -d -d -y)
+else
+  RESTORE_ARGS=(-e -c -x -R -d -d -d -y)
+fi
 if [[ "$EXCLUSIVE_USB" -eq 1 ]]; then
   RESTORE_ARGS+=(--exclusive-usb)
 fi
@@ -251,8 +321,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "Using idevicerestore: $IDEVICERESTORE"
   echo "Target custom IPSW:   $CUSTOM_IPSW"
   echo "Target ECID:          ${TARGET_ECID:-(none)}"
+  echo "NOR write mode:       $([[ "$WRITE_NOR_UNTETHERED" -eq 1 ]] && echo "ENABLED (untethered NOR + RootFS)" || echo "EXCLUDED (-x)")"
   echo "Command:              $IDEVICERESTORE ${RESTORE_ARGS[*]}"
-  echo "(NOR and baseband updates excluded via -x; dry-run did not access USB.)"
+  if [[ "$WRITE_NOR_UNTETHERED" -eq 1 ]]; then
+    echo "(CONFIRMED untethered NOR write mode; dry-run did not access USB.)"
+  else
+    echo "(NOR and baseband updates excluded via -x; dry-run did not access USB.)"
+  fi
   exit 0
 fi
 
@@ -439,7 +514,11 @@ echo "Using idevicerestore: $IDEVICERESTORE"
 echo "Target custom IPSW:   $CUSTOM_IPSW"
 echo "Restore log file:     $FLASH_LOG"
 echo "Running: ${USBMUXD_SOCKET_ADDRESS:+USBMUXD_SOCKET_ADDRESS=$USBMUXD_SOCKET_ADDRESS }$IDEVICERESTORE ${RESTORE_ARGS[*]}"
-echo "(NOR and Baseband updates are strictly excluded via -x; existing NAND data will be erased.)"
+if [[ "$WRITE_NOR_UNTETHERED" -eq 1 ]]; then
+  echo "(UNTETHERED NOR WRITE ENABLED: flashing LLB + GPT iBoot + hybrid DeviceTree to NOR AND 4.1 RootFS to NAND.)"
+else
+  echo "(NOR and Baseband updates are strictly excluded via -x; existing NAND data will be erased.)"
+fi
 echo ""
 
 set +e
@@ -465,10 +544,16 @@ fi
 
 echo ""
 echo "====================================================================="
-echo "RootFS restore complete! Full log saved to: $FLASH_LOG"
-echo "Because NOR retains stock 3.1.3 bootloaders:"
-echo "1. Enter Pwned DFU directly on macOS via Pwnage 2.0 (WTF -> Pwned DFU):"
-echo "   ${SCRIPT_DIR}/tethered_boot.sh --pwn"
-echo "2. Boot iOS 4.1 tethered:"
-echo "   ${SCRIPT_DIR}/tethered_boot.sh"
+if [[ "$WRITE_NOR_UNTETHERED" -eq 1 ]]; then
+  echo "Untethered NOR + RootFS restore complete! Full log saved to: $FLASH_LOG"
+  echo "Your iPod touch 1G should now cold-boot directly into iOS 4.1 (8B117) without USB!"
+  echo "(If needed, DFU restore to stock 3.1.3 or tethered boot always remains available.)"
+else
+  echo "RootFS restore complete! Full log saved to: $FLASH_LOG"
+  echo "Because NOR retains stock 3.1.3 bootloaders:"
+  echo "1. Enter Pwned DFU directly on macOS via Pwnage 2.0 (WTF -> Pwned DFU):"
+  echo "   ${SCRIPT_DIR}/tethered_boot.sh --pwn"
+  echo "2. Boot iOS 4.1 tethered:"
+  echo "   ${SCRIPT_DIR}/tethered_boot.sh"
+fi
 echo "====================================================================="

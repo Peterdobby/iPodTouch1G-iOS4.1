@@ -27,10 +27,12 @@ IBSS_STOCK="${OUT_DIR}/iBSS.n45ap.stock.dfu"
 IBEC="${OUT_DIR}/iBEC.n45ap.4.1.dfu"
 DT="${OUT_DIR}/DeviceTree.n45ap.4.1.img3"
 KC="${OUT_DIR}/kernelcache.n45ap.4.1.img3"
+KC_JB="${OUT_DIR}/kernelcache.n45ap.4.1.jb.img3"
 RD="${OUT_DIR}/ramdisk.n45ap.4.1.img3"
 
 PWN_ONLY=0
 WITH_RAMDISK=0
+USE_JB=0
 USB_DEBUG=0
 USB_CHECK_ONLY=0
 DIAG_MODE=0
@@ -39,7 +41,7 @@ DRY_RUN=0
 FINDER_PAUSED=0
 
 usage() {
-  echo "Usage: $0 [--pwn] [--check] [--ramdisk] [--usb-debug] [--usb-check] [--diag] [--kc <path>] [--dry-run]"
+  echo "Usage: $0 [--pwn] [--check] [--ramdisk] [--jb] [--usb-debug] [--usb-check] [--diag] [--kc <path>] [--dry-run]"
 }
 
 pause_finder_agents() {
@@ -68,6 +70,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ramdisk)
       WITH_RAMDISK=1
+      shift
+      ;;
+    --jb|--jailbreak)
+      USE_JB=1
+      KC="$KC_JB"
       shift
       ;;
     --usb-debug)

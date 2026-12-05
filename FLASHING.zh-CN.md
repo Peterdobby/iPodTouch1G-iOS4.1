@@ -1,34 +1,33 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | [Flashing Guide (EN)](FLASHING.md) | [刷入教程 (简体中文)](FLASHING.zh-CN.md)
 
-# iPod touch 1G（`iPod1,1` / `N45AP`）刷入与引导教程（简体中文）
+# iPod touch 1G（`iPod1,1` / `N45AP`）刷入、预越狱与完美独立启动教程（简体中文）
 
-本文将指导如何将已构建的真正 iOS 4.1（`8B117`）RootFS 刷入 **iPod touch 1G（`iPod1,1` / `N45AP`，S5L8900，`BDID=0x02`）** 的 NAND 闪存，并完成不完美引导（Tethered Boot）。
+本文将指导如何为 **iPod touch 1G（`iPod1,1` / `N45AP`，S5L8900，`BDID=0x02`）** 构建并刷入真正的 **iOS 4.1（`8B117`）**，支持 **原生 NOR 完美冷启动（Untethered，已真机验证）**、**预越狱（Cydia、APT、dpkg、MobileSubstrate、OpenSSH）** 与 **不碰 NOR 的不完美引导模式（Tethered `-x`）**。
 
 > **操作前必读**：
-> - **实验性警告**：本移植处于实验阶段（离线构建与校验已全部通过，实机硬件兼容性仍需按下列步骤实测），刷机产生的一切后果均由操作者本人负责。
-> - **数据会被抹除**：刷入前请先备份原 iPod touch 1G（3.1.3）数据；刷入过程使用擦除恢复（`-e`），会重新分区并清空 NAND 全部原有数据（系统分区 `MinimumSystemPartition = 800 MiB`，兼容 8 GB / 16 GB / 32 GB 机型）。
-> - **绝不触碰 NOR**：刷机脚本强制传参 `-e -c -x -R`（`-x` 严格排除 NOR 与基带刷写），并强制校验零 `.bbfw` 文件；同时 `custom_ipsw_4.1_n45ap` 内的 `LLB`/`iBoot` 也保留原厂 3.1.3 签名版本作为纵深防护。板载 3.1.3 NOR 引导链保持原样，可随时刷回官方 3.1.3。
-> - **不完美引导（Tethered Boot）**：每次完全关机、重启或休眠卡死后，设备都会回到原厂 3.1.3 引导链（无法直接冷启 4.1），需要再次进入 Pwned DFU 后在 Mac 上执行 `./scripts/tethered_boot.sh` 进入 iOS 4.1。
-> - **首次实机排错建议**：由于 iPod touch 1G 尚未完成全部硬件实机验证（如 WM8758 音频路由、DeepSleep、Wi-Fi 重连、RAM keybag 跨重启行为），建议先在第二步用 `--ramdisk` 验证内核首启与 USB 枚举，并在刷入后保留 `work/flash_n45_*.log` 与 `idevicesyslog` 日志。
+> - **已真机验证**：真实 iPod touch 1G（`iPod1,1` / `N45AP`）已实测通过完美越狱冷启动（Untethered）+ 预越狱 4.1 进主界面；刷机风险仍由操作者自行承担。
+> - **数据会被抹除**：刷入前请先备份设备；刷机采用擦除恢复（`-e`），Restore Ramdisk 会将系统分区设为 `1024 MiB`（兼容 8 GB / 16 GB / 32 GB 机型）并清空原有 NAND 数据。
+> - **完美启动（Untethered）vs 不完美引导（Tethered `-x`）**：
+>   - **完美启动（默认 `Y`）**：将验证过的 `LLB` + 纯 Thumb-1 GPT 补丁 `iBoot` + 混合 `DeviceTree`（总计 `641,396 B`，比原厂少 `4,464 B`，距 `0xFC000` NVRAM 余量约 `309 KiB`）与 4.1 RootFS 一起刷入，关机后无需电脑即可直接冷启动进入 iOS 4.1。
+>   - **不完美引导（选 `n`）**：强制加 `-x` 不碰 NOR，保留原厂 3.1.3 NOR，每次完全关机后需通过 USB 引导开机。
+>   - **随时可救砖**：S5L8900 BootROM 固化不可修改，随时长按 Power + Home 10 秒进入 DFU 即可恢复官方 3.1.3 或执行不完美引导。
 
 ---
 
-## 推荐方式：交互式刷机工具箱 `./flash_n45.sh`（全程屏蔽 Finder）
+## 推荐方式：交互式工具箱 `./flash_n45.sh`（启动即屏蔽 Finder，退出自动恢复）
 
-参考 **Legacy-iOS-Kit** 的交互式设计，直接运行仓库根目录的 `./flash_n45.sh` 即可在**同一个持续会话中完成全部刷机与引导步骤**：
-- 启动后立刻挂起 macOS 访达设备进程（`AMPDevicesAgent` / `AMPDeviceDiscoveryAgent` / `MobileDeviceUpdater`），**整个刷机与引导过程不中断、不提前唤醒访达**，仅在你按 `0` 退出工具箱时自动恢复（如需退出后仍保持屏蔽，可加 `--no-finder`，之后用 `./flash_n45.sh --resume-finder` 恢复）。
-- 顶部实时显示设备状态，进入 Pwned DFU 后**自动捕获并记住 ECID**，后续步骤无需手动复制粘贴。
+参考 **Legacy-iOS-Kit** 的交互式设计，直接运行仓库根目录的 `./flash_n45.sh` 即可一站式完成制作固件与刷机：
+- **一运行即自动挂起** macOS 访达设备进程（`AMPDevicesAgent` / `AMPDeviceDiscoveryAgent` / `MobileDeviceUpdater`），整个过程不中断，**退出时自动恢复**（如需退出后仍保持屏蔽，可加 `--no-finder`，之后用 `./flash_n45.sh --resume-finder` 恢复）。
+- 自动追踪设备状态并在 Pwned DFU 中自动捕获 ECID。
 
 ```zsh
 ./flash_n45.sh
 ```
 
-菜单功能一览：
-- **`[1]` 一键完整刷入 iOS 4.1（全流程向导）**：`WTF (0x1222) -> Pwnage 2.0 -> 4.1 Ramdisk (PID=0x1291) -> 刷写 RootFS (-e -c -x -R) -> 重进 WTF -> 不完美引导进 iOS 4.1` 一气呵成。
-- **`[2]` 不完美引导进入已刷好的 iOS 4.1**：每次重启/关机后一键 `WTF Pwn + NAND 开机引导`。
-- **`[3]` / `[4]` / `[5]`**：分步执行 Pwned DFU、引导 Ramdisk、刷写 RootFS（刷机失败可当场切换 `--exclusive-usb` / `--stop-system-usbmuxd` 重试而不唤醒访达）。
-- **`[6]` 诊断与日志**：内置 `--check`、`--diag`、`--usb-check`、`--probe-only`、`ideviceinfo`、`idevicesyslog` 实时日志保存。
-- **`[7]` 恢复官方原厂 iOS 3.1.3**。
+主菜单功能一览：
+- **`[1] Build Custom iOS 4.1 Firmware`（制作自制固件）**：自动从苹果官方 CDN 下载 `iPhone1,2` 4.1 与 `iPod2,1` 4.1，引导手动放入/拖入 `iPod1,1_3.1.3_7E18_Restore.ipsw`，询问是否集成越狱（`[Y/n]`，默认 `Y`），一键构建并校验普通/越狱与完美启动 NOR 产物。
+- **`[2] Flash iOS 4.1 to iPod touch 1G`（刷入 iOS 4.1）**：询问是否安装完美独立启动（`[Y/n]`，默认 `Y`），提示风险后直接按 **Enter** 开始，自动完成 Pwnage 2.0 → 4.1 Restore Ramdisk → `idevicerestore` 刷写。
+- **`[3] Advanced Options`（高级选项）**：收纳全部独立操作——不完美引导开机、仅进 Pwnage 2.0 DFU、仅引导 Ramdisk、仅刷 RootFS（`-x`）、完美启动 RAM 实验室（`iBoot fsboot` / OpeniBoot RAM / NOR 审计）、USB 诊断与 `idevicesyslog` 日志、恢复官方 3.1.3、编译 OpeniBoot 备选方案。
 
 > 以下分步命令文档保留供单步调试或脚本自动化参考。
 

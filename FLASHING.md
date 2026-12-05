@@ -1,29 +1,33 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | [Flashing Guide (EN)](FLASHING.md) | [刷入教程 (简体中文)](FLASHING.zh-CN.md)
 
-# iPod touch 1G (`iPod1,1` / `N45AP`) Flashing & Tethered Boot Guide (English)
+# iPod touch 1G (`iPod1,1` / `N45AP`) Flashing, Jailbreak & Untethered Guide (English)
 
-This guide explains how to flash the built custom iOS 4.1 (`8B117`) RootFS to NAND and tethered-boot an **iPod touch 1G (`iPod1,1` / `N45AP`, S5L8900, `BDID=0x02`)** safely.
+This guide explains how to build and flash real **iOS 4.1 (`8B117`)** onto an **iPod touch 1G (`iPod1,1` / `N45AP`, S5L8900, `BDID=0x02`)** — supporting **Untethered Cold Boot** (default, verified on real hardware), **Jailbreak** (`Cydia`, `APT`, `dpkg`, `MobileSubstrate`, `OpenSSH`), and **Tethered Boot (`-x`, NOR untouched)**.
 
 > **Read Before Proceeding**:
-> - **Experimental**: All offline builds, binary/DeviceTree/HFSX audits, and custom IPSW checks have passed, but real-device hardware verification on N45AP is still in progress. You are responsible for any risk to your device.
-> - **All existing data will be erased**: Back up your iPod touch 1G (3.1.3) first. Flashing performs an erase restore (`-e`) that repartitions NAND (`MinimumSystemPartition = 800 MiB`, supporting 8 GB / 16 GB / 32 GB models) and wipes user data.
-> - **NOR remains untouched**: `flash_4.1_rootfs.sh` always passes `-e -c -x -R` (`-x` excludes NOR and baseband updates) and enforces zero `.bbfw` files. As defense-in-depth, `out/custom_ipsw_4.1_n45ap` also retains stock Apple-signed 3.1.3 `LLB` and `iBoot`. Your original 3.1.3 NOR bootchain remains intact, so you can always restore stock 3.1.3.
-> - **Tethered boot**: Every cold reboot or power-off returns to the stock 3.1.3 NOR bootchain until you re-enter Pwned DFU and run `./scripts/tethered_boot.sh`.
-> - **Hardware bring-up notes**: Validate kernel boot and USB enumeration with `--ramdisk` first, and keep `work/flash_n45_*.log` and `idevicesyslog` captures for diagnosing audio (WM8758), Wi-Fi, sleep/wake, or keybag behavior on real hardware.
+> - **Verified on Real Hardware**: Untethered cold boot + Jailbroken iOS 4.1 (`8B117`) into SpringBoard has been verified on a real iPod touch 1G (`iPod1,1` / `N45AP`). You are still responsible for any risk to your device.
+> - **All existing data will be erased**: Back up your iPod touch 1G first. Flashing performs an erase restore (`-e`) that repartitions NAND (`SystemPartitionSize = 1024 MiB` in the 4.1 Restore Ramdisk, supporting 8 GB / 16 GB / 32 GB models) and wipes user data.
+> - **Untethered NOR vs. Tethered (`-x`)**:
+>   - **Untethered (default `[Y]`)**: Flashes verified `LLB.n45ap.4.1.untether.img3`, GPT-patched `iBoot.n45ap.4.1.untether.img3`, and hybrid `DeviceTree.n45ap.4.1.img3` to S5L8900 CFI NOR (`641,396 B`, `-4,464 B` vs stock, ~309 KiB free before NVRAM `0xFC000`) alongside the 4.1 RootFS, enabling independent cold boot without a computer.
+>   - **Tethered (`[n]`)**: Strictly passes `-x` to keep stock 3.1.3 NOR untouched; requires tethered boot from macOS after every power-off.
+>   - **Always Recoverable**: S5L8900 BootROM is immutable mask ROM — holding Power + Home for 10s always enters DFU Mode to restore stock iOS 3.1.3 or run tethered boot.
 
 ---
 
 ## Recommended: Interactive All-in-One Kit `./flash_n45.sh` (Persistent Finder Shield)
 
-Modeled after **Legacy-iOS-Kit**, run `./flash_n45.sh` from the repository root to complete the **entire flashing & tethered-boot workflow inside one continuous session**:
-- Suspends macOS Finder device agents (`AMPDevicesAgent`, `AMPDeviceDiscoveryAgent`, `MobileDeviceUpdater`) on launch and keeps them paused **across every transition** (`WTF -> Pwnage 2.0 -> Ramdisk -> RootFS Flash -> Tethered Boot`), automatically resuming them only when you quit the kit (or pass `--no-finder` and resume later with `./flash_n45.sh --resume-finder`).
-- Automatically tracks device state and captures your **ECID** once in Pwned DFU so you never have to copy-paste it manually.
+Modeled after **Legacy-iOS-Kit**, run `./flash_n45.sh` from the repository root to build and flash in one continuous session:
+- **Immediately pauses** macOS Finder device agents (`AMPDevicesAgent`, `AMPDeviceDiscoveryAgent`, `MobileDeviceUpdater`) on startup and **automatically resumes** them on exit (or pass `--no-finder` and resume later with `./flash_n45.sh --resume-finder`).
+- Automatically tracks device state and captures your **ECID** in Pwned DFU.
 
 ```zsh
 ./flash_n45.sh
 ```
 
-The interactive menu covers one-click full install (`[1]`), tethered boot (`[2]`), individual stages (`[3]`-`[5]`, including instant USB mode switching on retry), diagnostics & live `idevicesyslog` capture (`[6]`), and returning to stock iOS 3.1.3 (`[7]`).
+Main menu:
+- **`[1] Build Custom iOS 4.1 Firmware`**: Auto-downloads `iPhone1,2_4.1_8B117_Restore.ipsw` & `iPod2,1_4.1_8B117_Restore.ipsw`, guides placing `iPod1,1_3.1.3_7E18_Restore.ipsw`, prompts **`Include Jailbreak? [Y/n]`** (default `Y`), and builds + verifies both Tethered and Untethered NOR images.
+- **`[2] Flash iOS 4.1 to iPod touch 1G`**: Prompts **`Install Untethered Cold Boot? [Y/n]`** (default `Y`), shows a brief risk notice (press **Enter** to proceed), and runs Pwnage 2.0 → 4.1 Restore Ramdisk → `idevicerestore`.
+- **`[3] Advanced Options`**: Standalone Tethered Boot, Pwnage 2.0 DFU Only, Boot Ramdisk Only, Flash RootFS Only (`-x`), Untethered RAM Lab (`iBoot fsboot` / OpeniBoot RAM / NOR Audit), Diagnostics / Syslog, Restore Stock iOS 3.1.3, and OpeniBoot N45AP compilation.
 
 > The manual step-by-step commands below remain available for debugging or automation.
 

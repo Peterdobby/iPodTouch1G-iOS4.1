@@ -110,7 +110,7 @@ def run_hfsplus(*args: str):
     return res
 
 
-def main(device="iPhone1,1", product_id=4752, output_path=None, sync_custom=True):
+def main(device="iPhone1,1", product_id=4752, output_path=None, sync_custom=True, system_partition_size=None):
     assert os.path.isfile(IPSW_41), f"Missing {IPSW_41}"
     assert os.path.isfile(HFSPLUS), f"Missing {HFSPLUS}"
     os.makedirs(os.path.dirname(RD_DMG), exist_ok=True)
@@ -160,6 +160,27 @@ def main(device="iPhone1,1", product_id=4752, output_path=None, sync_custom=True
         run_hfsplus("rm", ASR_IN_RD)
         run_hfsplus("add", patched_asr, ASR_IN_RD)
         run_hfsplus("chmod", "755", ASR_IN_RD)
+
+        if system_partition_size is not None:
+            opts_in_rd = "/usr/local/share/restore/options.plist"
+            orig_opts = os.path.join(tmp, "options.orig.plist")
+            patched_opts = os.path.join(tmp, "options.patched.plist")
+            verify_opts = os.path.join(tmp, "options.verify.plist")
+            run_hfsplus("extract", opts_in_rd, orig_opts)
+            with open(orig_opts, "rb") as f:
+                opts = plistlib.loads(f.read())
+            old_sz = opts.get("SystemPartitionSize")
+            opts["SystemPartitionSize"] = int(system_partition_size)
+            with open(patched_opts, "wb") as f:
+                f.write(plistlib.dumps(opts, fmt=plistlib.FMT_XML))
+            run_hfsplus("rm", opts_in_rd)
+            run_hfsplus("add", patched_opts, opts_in_rd)
+            run_hfsplus("chmod", "644", opts_in_rd)
+            run_hfsplus("extract", opts_in_rd, verify_opts)
+            with open(verify_opts, "rb") as f:
+                ver_opts = plistlib.loads(f.read())
+            assert ver_opts.get("SystemPartitionSize") == int(system_partition_size)
+            print(f"[OK] Patched {opts_in_rd} SystemPartitionSize: {old_sz} -> {system_partition_size} MiB")
 
         run_hfsplus("extract", PLIST_IN_RD, verify_plist)
         with open(verify_plist, "rb") as f:
