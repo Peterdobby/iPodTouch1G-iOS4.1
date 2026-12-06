@@ -50,23 +50,23 @@ from unpack_ipsw import decompress_complzss, parse_img3_data
 
 # Pre-compiled pure Thumb-1 GPT/MBR hook (compiled from GPT_HOOK_C with arm-none-eabi-gcc -Os -mthumb
 # -mcpu=arm1176jzf-s -mno-unaligned-access) used automatically when arm-none-eabi-gcc is not installed.
-PREBUILT_GPT_HOOK_SHA256 = "e6593460749807d1565a79a053126cab21c83807937b0a8a3ef33e2c0e7ed3e5"
+PREBUILT_GPT_HOOK_SHA256 = "e50b8fef4223aef6087142d45d60f71350acc9b601fffdb30fb80e1bfc16fa5f"
 PREBUILT_GPT_HOOK_B64 = (
-    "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"
+    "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"
+    "PSV1IGNudD0lZCBwMD0weCV4KzB4JXgKAA=="
 )
 
 # The 5 AppleImage3NORAccess kernel patches (from iPhone1,2 4.1 8B117) allowing restored_external
@@ -133,15 +133,25 @@ int parse_mbr_or_gpt(const uint8_t *mbr, uint32_t blksize, void *bdev, part_entr
     uint8_t *buf = ((memalign_fn)0x18010375)(0x1000, 0x20, 0);
     if (!buf) return 0;
 
-    /* Try power-of-two LBA units: 4096 (shift 12), 512 (shift 9), 8192 (shift 13) */
-    uint32_t s0 = 12, s1 = 9, s2 = 13;
-    if (blksize == 512U) { s0 = 9; s1 = 12; }
-    else if (blksize == 8192U) { s0 = 13; s1 = 12; s2 = 9; }
-
-    uint32_t lba_sh = 12;
+    /* Try bdev's native block_size first (any power-of-two 512..16384, including 2048 B on
+     * 8GB/16GB N45AP 2 KiB-page NAND and 4096 B on 32GB N45AP 4 KiB-page NAND), then fall back
+     * across 4096 (12), 2048 (11), 512 (9), 8192 (13), 1024 (10) via nibble-packed constant. */
+    uint32_t native_sh = 0;
+    for (uint32_t s = 9; s <= 14; s++) {
+        if ((1U << s) == blksize) { native_sh = s; break; }
+    }
+    uint32_t packed_fb = (12U << 0) | (11U << 4) | (9U << 8) | (13U << 12) | (10U << 16);
+    uint32_t lba_sh = native_sh ? native_sh : 12U;
     int got_gpt = 0;
-    for (int attempt = 0; attempt < 3; attempt++) {
-        uint32_t sh = (attempt == 0) ? s0 : ((attempt == 1) ? s1 : s2);
+    for (int attempt = 0; attempt < 6; attempt++) {
+        uint32_t sh;
+        if (attempt == 0) {
+            if (!native_sh) continue;
+            sh = native_sh;
+        } else {
+            sh = (packed_fb >> ((uint32_t)(attempt - 1) * 4U)) & 0xFU;
+            if (sh == native_sh) continue;
+        }
         uint32_t try_unit = 1U << sh;
         if (bread(bdev, buf, (uint64_t)try_unit, 0x200) == 0x200) {
             if (rd32(buf) == 0x20494645U && rd32(buf + 4) == 0x54524150U) {
@@ -344,7 +354,20 @@ def verify_gpt_hook_unicorn(iboot_code: bytes) -> None:
     assert len(res_4k) == 2 and res_4k[0][0] == 0xAF and res_4k[0][1] == 6 * 4096, res_4k
     assert res_4k[0][1] + res_4k[0][2] == len(d_gpt4k), res_4k
 
-    # Case 2: 512 B-sector GPT on a 4 KiB bdev (fits fully inside 0x10000 buffer)
+    # Case 2: 2 KiB-sector GPT (8 GB / 16 GB iPod touch 1G NAND with blksize=2048!)
+    d_gpt2k = bytearray(0x20000)
+    d_gpt2k[0x1BE + 4] = 0xEE
+    struct.pack_into("<II", d_gpt2k, 0x1BE + 8, 1, 0x10000)
+    d_gpt2k[0x800:0x808] = b"EFI PART"
+    struct.pack_into("<QII", d_gpt2k, 0x848, 2, 4, 0x80)
+    d_gpt2k[0x1000:0x1010] = bytes.fromhex("005346480000aa11aa1100306543ecac")
+    struct.pack_into("<QQ", d_gpt2k, 0x1020, 10, 49)
+    d_gpt2k[0x1080:0x1090] = bytes.fromhex("005346480000aa11aa1100306543ecac")
+    struct.pack_into("<QQ", d_gpt2k, 0x10A0, 50, 60)
+    res_2k = run_case(bytes(d_gpt2k), 2048)
+    assert res_2k == [(0xAF, 10 * 2048, 40 * 2048), (0xAF, 50 * 2048, 11 * 2048)], res_2k
+
+    # Case 3: 512 B-sector GPT on a 4 KiB bdev (fits fully inside 0x10000 buffer)
     d_gpt512 = bytearray(0x10000)
     d_gpt512[0x1BE + 4] = 0xEE
     d_gpt512[0x200:0x208] = b"EFI PART"
@@ -354,7 +377,7 @@ def verify_gpt_hook_unicorn(iboot_code: bytes) -> None:
     res_512 = run_case(bytes(d_gpt512), 4096)
     assert res_512 == [(0xAF, 40 * 512, 61 * 512)], res_512
 
-    # Case 3: Legacy 3.1.3 MBR fallback (no 0xEE)
+    # Case 4: Legacy 3.1.3 MBR fallback (no 0xEE)
     d_mbr = bytearray(0x10000)
     d_mbr[0x1BE + 4] = 0xAF
     struct.pack_into("<II", d_mbr, 0x1BE + 8, 2, 1000)
