@@ -112,7 +112,8 @@ def main():
     ok('Final RootFS UDIF/HFSX readback',f'4.1/8B117; {len(changes["changes"])} injected files hashed; stock launchd/SpringBoard/ARMv6 dyld cache; lockdownd FactoryActivated @ 0xd830; native touch firmware; 5 daemons removed')
     sb=plistlib.loads(v.read_file('/System/Library/CoreServices/SpringBoard.app/N45AP.plist'))
     for cap in ['bluetooth','telephony','microphone','volume-buttons','nike-ipod']:assert sb['capabilities'][cap] is False
-    assert sb['capabilities'].get('homescreen-wallpaper') is True
+    if 'homescreen_wallpaper' in changes:
+        assert bool(sb['capabilities'].get('homescreen-wallpaper',False)) is bool(changes['homescreen_wallpaper'])
     usb=plistlib.loads(v.read_file('/System/Library/AppleUSBDevice/USBDeviceConfiguration.plist'))
     assert usb['devices']['iPod1,1']['productID']==0x1291
     ok('N45 userland identity','N45AP capabilities, iPod 0x1291 USB identity, FactoryActivated lockdownd patch')

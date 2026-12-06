@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build actual N72 8B117 userland with N45 hardware data and N82 ARMv6 kernel."""
+import argparse
 import json
 import plistlib
 import shutil
@@ -20,6 +21,9 @@ def volume(name):
     v=HfsPlusVolume(UdifPartitionReader(str(B/name)));v.build_index();return v
 
 def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--homescreen-wallpaper',action='store_true',help='Enable homescreen-wallpaper capability in SpringBoard N45AP.plist (off by default like stock ARMv6 4.1)')
+    args=ap.parse_args()
     if STAGE.exists():shutil.rmtree(STAGE)
     STAGE.mkdir(parents=True)
     if PACKAGE.exists():shutil.rmtree(PACKAGE)
@@ -42,7 +46,10 @@ def main():
     sb=plistlib.loads(v4.read_file('/System/Library/CoreServices/SpringBoard.app/N72AP.plist'))
     native=plistlib.loads(v3.read_file('/System/Library/CoreServices/SpringBoard.app/N45AP.plist'))
     sb['capabilities'].update(native['capabilities'])
-    sb['capabilities'].update({'bluetooth':False,'peer-peer':False,'microphone':False,'volume-buttons':False,'nike-ipod':False,'telephony':False,'gps':False,'piezo-clicker':True,'multitasking':False,'homescreen-wallpaper':True})
+    caps={'bluetooth':False,'peer-peer':False,'microphone':False,'volume-buttons':False,'nike-ipod':False,'telephony':False,'gps':False,'piezo-clicker':True,'multitasking':False}
+    if args.homescreen_wallpaper:
+        caps['homescreen-wallpaper']=True
+    sb['capabilities'].update(caps)
     put('/System/Library/CoreServices/SpringBoard.app/N45AP.plist',plistlib.dumps(sb,fmt=plistlib.FMT_BINARY))
     # N72 media configuration as the 4.1 schema baseline; preserve native N45 route data.
     for base in ['/System/Library/PrivateFrameworks/Celestial.framework','/System/Library/Frameworks/AVFoundation.framework']:
@@ -88,7 +95,7 @@ def main():
     for k in ['RestoreRamDisks','RamDisksByPlatform','FirmwareDirectory','RestoreKernelCaches','KernelCachesByPlatform']:
         native.pop(k,None)
     (PACKAGE/'Target.plist').write_bytes(plistlib.dumps(native))
-    (OUT/'rootfs-changes.json').write_text(json.dumps(dict(base='iPod2,1 4.1 8B117',changes=changes,removed_daemons=REMOVED,lockdownd='FactoryActivated patch @ 0xd830 (b 0xedb4)',audio='N72 model routing + native N45 data; unverified'),indent=2)+'\n')
+    (OUT/'rootfs-changes.json').write_text(json.dumps(dict(base='iPod2,1 4.1 8B117',homescreen_wallpaper=bool(args.homescreen_wallpaper),changes=changes,removed_daemons=REMOVED,lockdownd='FactoryActivated patch @ 0xd830 (b 0xedb4)',audio='N72 model routing + native N45 data; unverified'),indent=2)+'\n')
     (PACKAGE/'README.txt').write_text('N45AP iOS 4.1 OFFLINE CANDIDATE — NOT HARDWARE VERIFIED\nComponent bundle, not a restore IPSW. No BuildManifest or automatic NAND/NOR flasher.\nSee ../../PORTING.zh-CN.md for actual status and remaining boot/storage/audio validation.\n')
     print('Built N45 4.1 RootFS; injected contents verified by readback')
 if __name__=='__main__':main()

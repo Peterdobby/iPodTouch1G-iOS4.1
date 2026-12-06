@@ -357,11 +357,16 @@ wizard_build_firmware() {
   if [[ ! "$jb_ans" =~ ^[Nn]$ ]]; then
     build_args+=(--jailbreak)
     USE_JB_VARIANT=1
-    echo "${C_GREEN}-> Building iOS 4.1 + Jailbreak + Untethered NOR Bootchain...${C_RESET}"
   else
     USE_JB_VARIANT=0
-    echo "${C_CYAN}-> Building Standard iOS 4.1 + Untethered NOR Bootchain...${C_RESET}"
   fi
+
+  read -r -p "Enable Home Screen Wallpaper in N45AP.plist (off by default like stock 4.1)? [y/N]: " wp_ans || true
+  if [[ "$wp_ans" =~ ^[Yy]$ ]]; then
+    build_args+=(--homescreen-wallpaper)
+  fi
+
+  echo "${C_GREEN}-> Building iOS 4.1 (${build_args[*]})...${C_RESET}"
   echo ""
 
   set +e
