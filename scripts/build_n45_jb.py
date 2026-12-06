@@ -22,7 +22,6 @@ import os
 import plistlib
 import shutil
 import subprocess
-import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -36,7 +35,7 @@ from build_n45_ipsw import (
     build_pwned_wtf_s5l8900xall,
 )
 from hfs_audit import HfsPlusVolume, UdifPartitionReader
-from prepare_n45 import A, B, IPSW, OUT, TOOLS, WORK, digest
+from prepare_n45 import A, B, IPSW, OUT, TOOLS, WORK, digest, download_file
 from unpack_ipsw import decompress_complzss, decrypt_aes_cbc, parse_img3_data
 
 JB_CACHE = WORK / "jb_cache"
@@ -75,10 +74,8 @@ def fetch_jb_asset(rel_name: str) -> Path:
     dst = JB_CACHE / rel_name
     if not dst.is_file() or dst.stat().st_size == 0:
         url = f"{LIK_JB_BASE}/{rel_name}"
-        tmp = dst.with_suffix(dst.suffix + ".partial")
         print(f"[jb] Downloading {url} ...", flush=True)
-        urllib.request.urlretrieve(url, tmp)
-        tmp.replace(dst)
+        download_file(url, dst)
     if dst.suffix == ".gz":
         tar_path = dst.with_suffix("")
         if not tar_path.is_file() or tar_path.stat().st_mtime < dst.stat().st_mtime:

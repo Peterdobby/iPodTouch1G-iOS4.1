@@ -4,6 +4,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import ssl
+import subprocess
 import urllib.request
 import urllib.parse
 import zipfile
@@ -19,6 +22,37 @@ TOOLS = Path(os.environ.get('TOOLS_DIR', ROOT/'tools/macos'))
 A = WORK/'analysis'
 B = WORK/'build'
 SPECS = [('iPod1,1','7E18','3.1.3'),('iPhone1,2','8B117','4.1'),('iPod2,1','8B117','4.1')]
+
+def _ssl_context():
+    try:
+        import certifi  # type: ignore
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+def fetch_bytes(url: str) -> bytes:
+    curl = shutil.which('curl')
+    if curl:
+        res = subprocess.run([curl, '-fsSL', '--retry', '3', '--retry-delay', '2', url], check=True, capture_output=True)
+        return res.stdout
+    with urllib.request.urlopen(url, context=_ssl_context()) as r:
+        return r.read()
+
+def download_file(url: str, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(dst.suffix + '.partial')
+    curl = shutil.which('curl')
+    try:
+        if curl:
+            subprocess.run([curl, '-fSL', '--retry', '3', '--retry-delay', '2', '-o', str(tmp), url], check=True)
+        else:
+            with urllib.request.urlopen(url, context=_ssl_context()) as r, open(tmp, 'wb') as out:
+                shutil.copyfileobj(r, out)
+        tmp.replace(dst)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink()
+        raise
 
 def digest(path, alg='sha256'):
     h = hashlib.new(alg)
@@ -36,7 +70,7 @@ def inputs():
         p=IPSW/f'{device}_{version}_{build}_Restore.ipsw'
         meta_path=ROOT/f'profiles/{device}_{build}.download.json'
         if not meta_path.exists():
-            with urllib.request.urlopen(f'https://api.ipsw.me/v4/device/{device}?type=ipsw') as r: meta=json.load(r)
+            meta=json.loads(fetch_bytes(f'https://api.ipsw.me/v4/device/{device}?type=ipsw'))
             fw=next((x for x in meta['firmwares'] if x['buildid']==build), None)
             if fw is None:
                 if not p.exists(): raise FileNotFoundError(f'User-supplied paid firmware required: {p}')
@@ -46,10 +80,8 @@ def inputs():
             meta_path.write_text(json.dumps(fw,indent=2)+'\n')
         fw=json.loads(meta_path.read_text())
         if not p.exists():
-            temp=p.with_suffix('.partial')
             print('Downloading', fw['url'], flush=True)
-            urllib.request.urlretrieve(fw['url'],temp)
-            temp.replace(p)
+            download_file(fw['url'], p)
         assert p.stat().st_size==fw['filesize'], f'{p}: size mismatch'
         assert digest(p,'sha1')==fw['sha1sum'], f'{p}: SHA1 mismatch'
         records.append(dict(device=device,build=build,file=str(p.resolve()),sha256=digest(p),url=fw['url']))
