@@ -42,7 +42,7 @@ def main():
     sb=plistlib.loads(v4.read_file('/System/Library/CoreServices/SpringBoard.app/N72AP.plist'))
     native=plistlib.loads(v3.read_file('/System/Library/CoreServices/SpringBoard.app/N45AP.plist'))
     sb['capabilities'].update(native['capabilities'])
-    sb['capabilities'].update({'bluetooth':False,'peer-peer':False,'microphone':False,'volume-buttons':False,'nike-ipod':False,'telephony':False,'gps':False,'piezo-clicker':True,'multitasking':False})
+    sb['capabilities'].update({'bluetooth':False,'peer-peer':False,'microphone':False,'volume-buttons':False,'nike-ipod':False,'telephony':False,'gps':False,'piezo-clicker':True,'multitasking':False,'homescreen-wallpaper':True})
     put('/System/Library/CoreServices/SpringBoard.app/N45AP.plist',plistlib.dumps(sb,fmt=plistlib.FMT_BINARY))
     # N72 media configuration as the 4.1 schema baseline; preserve native N45 route data.
     for base in ['/System/Library/PrivateFrameworks/Celestial.framework','/System/Library/Frameworks/AVFoundation.framework']:
